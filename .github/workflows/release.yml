@@ -4,12 +4,26 @@ on:
   push:
     tags: [v*]
   workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: Successful Windows build run for this tag
+        required: true
+        type: string
+      tag:
+        description: Existing release tag
+        required: true
+        type: string
+      notes:
+        description: Release notes
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 jobs:
   windows:
+    if: github.event_name == 'push'
     runs-on: windows-2022
     env:
       RUSTFLAGS: -C target-feature=+crt-static
@@ -28,7 +42,7 @@ jobs:
           $metadata = cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $version = ($metadata.packages | Where-Object name -eq 'tagtime').version
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
+          if ($env:GITHUB_REF_NAME -ne "v$version") {
             throw "Release tag must match Cargo package version v$version."
           }
           New-Item -ItemType Directory -Path dist/Tagtime | Out-Null
@@ -47,3 +61,60 @@ jobs:
             dist/Tagtime-*-windows-x64.zip
             dist/SHA256SUMS.txt
           if-no-files-found: error
+
+  draft:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUILD_RUN_ID: ${{ inputs.build_run_id }}
+      RELEASE_TAG: ${{ inputs.tag }}
+    steps:
+      - name: Verify build and tag
+        run: |
+          set -euo pipefail
+          [[ "$BUILD_RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          target_sha=$(gh api "repos/$GH_REPO/commits/$RELEASE_TAG" --jq .sha)
+          gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN_ID" |
+            jq -e --arg tag "$RELEASE_TAG" --arg sha "$target_sha" '
+              .conclusion == "success" and
+              .event == "push" and
+              .path == ".github/workflows/release.yml" and
+              .head_branch == $tag and
+              .head_sha == $sha
+            ' > /dev/null
+      - uses: actions/download-artifact@v8
+        with:
+          name: tagtime-windows-x64
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.build_run_id }}
+          path: dist
+      - name: Verify Windows files and create release draft
+        working-directory: dist
+        env:
+          RELEASE_NOTES: ${{ inputs.notes }}
+        run: |
+          set -euo pipefail
+          archive="Tagtime-${RELEASE_TAG}-windows-x64.zip"
+          sha256sum --check --strict SHA256SUMS.txt
+          unzip -t "$archive"
+          for file in README.md LICENSE tagtime.sql; do
+            unzip -p "$archive" "Tagtime/$file" > /dev/null
+          done
+          unzip -p "$archive" Tagtime/Tagtime.exe > Tagtime.exe
+          objdump -f Tagtime.exe | grep -F 'file format pei-x86-64'
+          objdump -p Tagtime.exe > "$RUNNER_TEMP/tagtime-pe.txt"
+          grep -E '^Subsystem[[:space:]]+0*2[[:space:]]+\(Windows GUI\)' "$RUNNER_TEMP/tagtime-pe.txt"
+          if grep -E -i 'DLL Name: (vcruntime|msvcp)' "$RUNNER_TEMP/tagtime-pe.txt"; then
+            exit 1
+          fi
+          sha256sum Tagtime.exe >> SHA256SUMS.txt
+          printf '%s\n' "$RELEASE_NOTES" > "$RUNNER_TEMP/tagtime-release-notes.md"
+          gh release create "$RELEASE_TAG" Tagtime.exe "$archive" SHA256SUMS.txt \
+            --draft --verify-tag --title "Tagtime $RELEASE_TAG for Windows" \
+            --notes-file "$RUNNER_TEMP/tagtime-release-notes.md"
