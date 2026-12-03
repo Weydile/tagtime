@@ -1,12 +1,21 @@
-use chrono::{DateTime, Datelike, Local, NaiveDate};
-use eframe::egui::{self, Align, Layout, RichText, Stroke, vec2};
-use tagtime::{Action, AuthMode, AuthRequest, Dashboard, Entry};
+use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime};
+use eframe::egui::{self, Align, Color32, Layout, RichText, Stroke, vec2};
+use tagtime::{Action, AuthMode, AuthRequest, Color, Dashboard, Entry, Project, Tag};
 use uuid::Uuid;
 
 use crate::{
-    Desktop, EditKind, Editor, EditorInput, Request,
-    style::{Icon, Palette, brand, icon_button, icon_button_revealed, semibold, timer_button},
+    Desktop, Editor, Request,
+    entry::{EntryForm, Field},
+    style::{
+        Icon, Palette, brand, dot, icon_button, icon_button_colored, icon_button_revealed,
+        semibold, timer_button,
+    },
 };
+
+/// The most archived projects listed before the archive scrolls.
+const ARCHIVE_ROWS: usize = 5;
+const ARCHIVE_ROW_HEIGHT: f32 = 31.0;
+const HISTORY_ROW_HEIGHT: f32 = 31.0;
 
 impl Desktop {
     pub fn show(&mut self, ctx: &egui::Context) {
@@ -174,6 +183,27 @@ impl Desktop {
                     }
                 });
             });
+        let archived = self.home.as_ref().map_or(0, |home| {
+            home.dashboard
+                .projects
+                .iter()
+                .filter(|project| project.archived)
+                .count()
+        });
+        if archived > 0 {
+            let rows = if self.archive_open {
+                archived.min(ARCHIVE_ROWS) as f32 * ARCHIVE_ROW_HEIGHT + 4.0
+            } else {
+                0.0
+            };
+            egui::TopBottomPanel::bottom("archive")
+                .show_separator_line(false)
+                .exact_height(38.0 + rows)
+                .frame(egui::Frame::NONE)
+                .show_inside(ui, |ui| {
+                    ui.add_enabled_ui(!self.pending, |ui| self.archive(ui, palette))
+                });
+        }
         ui.horizontal(|ui| {
             ui.add_space(8.0);
             brand(ui, palette);
@@ -192,17 +222,125 @@ impl Desktop {
                 )
                 .clicked()
                 {
-                    self.open_editor(Editor::rename(EditKind::Project, String::new(), None));
+                    let color = self
+                        .home
+                        .as_ref()
+                        .map_or(Color::Blue, |home| Color::suggest(&home.dashboard.projects));
+                    self.open_editor(Editor::project(None, color));
                 }
             });
         });
         ui.add_enabled_ui(!self.pending, |ui| self.projects(ui, palette));
     }
 
+    fn archive(&mut self, ui: &mut egui::Ui, palette: &Palette) {
+        let Some(home) = &self.home else { return };
+        let projects: Vec<&Project> = home
+            .dashboard
+            .projects
+            .iter()
+            .filter(|project| project.archived)
+            .collect();
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.add_space(6.0);
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 30.0), egui::Sense::click());
+        let open = self.archive_open;
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::WidgetType::CollapsingHeader,
+                response.enabled(),
+                open,
+                "Архив",
+            )
+        });
+        if ui.is_rect_visible(rect) {
+            let painter = ui.painter();
+            if response.hovered() || response.has_focus() {
+                painter.rect_filled(rect, 7, palette.hover);
+            }
+            Icon::Archive.paint(painter, rect.left_center() + vec2(14.0, 0.0), palette.muted);
+            painter.text(
+                rect.left_center() + vec2(29.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                "Архив",
+                egui::FontId::proportional(12.5),
+                palette.muted,
+            );
+            painter.text(
+                rect.right_center() - vec2(27.0, 0.0),
+                egui::Align2::RIGHT_CENTER,
+                projects.len().to_string(),
+                egui::FontId::monospace(11.5),
+                palette.dim,
+            );
+            let chevron = if open { Icon::ChevronDown } else { Icon::Next };
+            chevron.paint(painter, rect.right_center() - vec2(13.0, 0.0), palette.dim);
+        }
+        let toggle = response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked();
+        let mut action = None;
+        let mut editor = None;
+        if open {
+            ui.add_space(2.0);
+            egui::ScrollArea::vertical()
+                .id_salt("archive-list")
+                .max_height(ARCHIVE_ROWS as f32 * ARCHIVE_ROW_HEIGHT)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = vec2(3.0, 1.0);
+                    for project in projects {
+                        ui.horizontal(|ui| {
+                            ui.add_space(6.0);
+                            let (slot, _) =
+                                ui.allocate_exact_size(vec2(8.0, 30.0), egui::Sense::hover());
+                            dot(ui, slot.center(), palette.dim);
+                            ui.add_space(3.0);
+                            let width = (ui.available_width() - 30.0).max(1.0);
+                            if line_label(
+                                ui,
+                                vec2(width, 30.0),
+                                RichText::new(&project.name).color(palette.dim),
+                                egui::Sense::click(),
+                            )
+                            .on_hover_text(&project.name)
+                            .clicked()
+                            {
+                                editor = Some(Editor::project(Some(project), project.color));
+                            }
+                            if icon_button(ui, palette, Icon::Restore, "Вернуть из архива", true)
+                                .clicked()
+                            {
+                                action = Some(Action::ArchiveProject {
+                                    id: project.id,
+                                    archived: false,
+                                });
+                            }
+                        });
+                    }
+                });
+        }
+        if toggle {
+            self.archive_open = !open;
+        }
+        if let Some(editor) = editor {
+            self.open_editor(editor);
+        }
+        if let Some(action) = action {
+            let page = self.home.as_ref().map_or(0, |home| home.page);
+            self.send(Request::Change { action, page });
+        }
+    }
+
     fn projects(&mut self, ui: &mut egui::Ui, palette: &Palette) {
         let Some(home) = &self.home else { return };
-        if home.dashboard.projects.is_empty() {
-            ui.weak("Добавьте первый проект.");
+        let data = &home.dashboard;
+        if !data.projects.iter().any(|project| !project.archived) {
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                ui.weak("Добавьте первый проект.");
+            });
             return;
         }
         let mut project_id = self.project;
@@ -212,20 +350,24 @@ impl Desktop {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(3.0, 2.0);
-                for project in &home.dashboard.projects {
+                for project in data.projects.iter().filter(|project| !project.archived) {
                     let selected = project_id == Some(project.id);
                     egui::Frame::new()
                         .corner_radius(7)
                         .fill(if selected {
-                            palette.tint
+                            palette.hover
                         } else {
-                            egui::Color32::TRANSPARENT
+                            Color32::TRANSPARENT
                         })
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.add_space(6.0);
+                                let (slot, _) =
+                                    ui.allocate_exact_size(vec2(8.0, 29.0), egui::Sense::hover());
+                                dot(ui, slot.center(), palette.swatch(project.color));
+                                ui.add_space(3.0);
                                 let fill = (ui.available_width()
-                                    - if selected { 57.0 } else { 5.0 })
+                                    - if selected { 30.0 } else { 5.0 })
                                 .max(1.0);
                                 let label = if selected {
                                     semibold(&project.name, 13.0)
@@ -240,125 +382,29 @@ impl Desktop {
                                     project_id = Some(project.id);
                                     tag_id = None;
                                 }
-                                if selected {
-                                    if icon_button(
+                                if selected
+                                    && icon_button(
                                         ui,
                                         palette,
                                         Icon::Edit,
-                                        "Переименовать проект",
+                                        "Настроить проект",
                                         true,
                                     )
                                     .clicked()
-                                    {
-                                        editor = Some(Editor::rename(
-                                            EditKind::Project,
-                                            project.name.clone(),
-                                            Some(project.id),
-                                        ));
-                                    }
-                                    if icon_button(ui, palette, Icon::Close, "Удалить проект", true)
-                                        .clicked()
-                                    {
-                                        editor = Some(Editor::delete(
-                                            "Удалить проект?",
-                                            project.name.clone(),
-                                            Action::DeleteProject { id: project.id },
-                                        ));
-                                    }
+                                {
+                                    editor = Some(Editor::project(Some(project), project.color));
                                 }
                             });
                         });
                     if selected {
                         tag_list(ui, palette, |ui| {
-                            for tag in home
-                                .dashboard
-                                .tags
-                                .iter()
-                                .filter(|tag| tag.project_id == project.id)
-                            {
-                                let selected = tag_id == Some(tag.id);
-                                let row = egui::Rect::from_min_size(
-                                    ui.cursor().min,
-                                    vec2(ui.available_width(), 26.0),
-                                );
-                                let hovered = ui.rect_contains_pointer(row);
-                                egui::Frame::new()
-                                    .corner_radius(6)
-                                    .fill(if selected || hovered {
-                                        palette.hover
-                                    } else {
-                                        egui::Color32::TRANSPARENT
-                                    })
-                                    .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 2.0;
-                                            let (slot, _) = ui.allocate_exact_size(
-                                                vec2(20.0, 24.0),
-                                                egui::Sense::hover(),
-                                            );
-                                            Icon::Hash.paint(
-                                                ui.painter(),
-                                                slot.center(),
-                                                palette.dim,
-                                            );
-                                            let width = (ui.available_width() - 52.0).max(1.0);
-                                            let label = if selected {
-                                                semibold(&tag.name, 13.0).color(palette.text)
-                                            } else {
-                                                RichText::new(&tag.name).color(palette.muted)
-                                            };
-                                            if line_label(
-                                                ui,
-                                                vec2(width, 24.0),
-                                                label,
-                                                egui::Sense::click(),
-                                            )
-                                            .on_hover_text(&tag.name)
-                                            .clicked()
-                                            {
-                                                tag_id = if selected { None } else { Some(tag.id) };
-                                            }
-                                            if icon_button_revealed(
-                                                ui,
-                                                palette,
-                                                Icon::Edit,
-                                                "Переименовать тег",
-                                                true,
-                                                hovered,
-                                            )
-                                            .clicked()
-                                            {
-                                                editor = Some(Editor::rename(
-                                                    EditKind::Tag(project.id),
-                                                    tag.name.clone(),
-                                                    Some(tag.id),
-                                                ));
-                                            }
-                                            if icon_button_revealed(
-                                                ui,
-                                                palette,
-                                                Icon::Close,
-                                                "Удалить тег",
-                                                true,
-                                                hovered,
-                                            )
-                                            .clicked()
-                                            {
-                                                editor = Some(Editor::delete(
-                                                    "Удалить тег?",
-                                                    tag.name.clone(),
-                                                    Action::DeleteTag { id: tag.id },
-                                                ));
-                                            }
-                                        });
-                                    });
+                            for tag in data.tags.iter().filter(|tag| tag.project_id == project.id) {
+                                if let Some(change) = tag_row(ui, palette, tag, &mut tag_id) {
+                                    editor = Some(change);
+                                }
                             }
                             if add_tag_button(ui, palette).clicked() {
-                                editor = Some(Editor::rename(
-                                    EditKind::Tag(project.id),
-                                    String::new(),
-                                    None,
-                                ));
+                                editor = Some(Editor::tag(project.id, None));
                             }
                         });
                     }
@@ -394,10 +440,10 @@ impl Desktop {
                         |ui| {
                             ui.set_width(width);
                             ui.horizontal(|ui| {
-                                let (dot, _) =
-                                    ui.allocate_exact_size(vec2(7.0, 7.0), egui::Sense::hover());
-                                ui.painter()
-                                    .circle_filled(dot.center(), 3.5, palette.accent);
+                                let (slot, _) =
+                                    ui.allocate_exact_size(vec2(8.0, 8.0), egui::Sense::hover());
+                                let color = data.color_of(entry.project_id, entry.tag_id);
+                                dot(ui, slot.center(), palette.swatch(color));
                                 let (project, tag) = entry_names(data, entry);
                                 let mut job = name_job(palette, project, tag, 12.5);
                                 if let Some(start) = started {
@@ -441,59 +487,39 @@ impl Desktop {
                     let project_width = (field_space * 0.55).min(176.0);
                     let tag_width = (field_space - project_width).min(151.0);
                     let selected = self.project;
-                    let projects = data.map_or(&[][..], |data| data.projects.as_slice());
+                    let projects: Vec<&Project> = data.map_or_else(Vec::new, |data| {
+                        data.projects
+                            .iter()
+                            .filter(|project| !project.archived)
+                            .collect()
+                    });
                     ui.vertical(|ui| {
                         let label = ui.weak("Проект");
                         ui.add_enabled_ui(!projects.is_empty(), |ui| {
-                            egui::ComboBox::from_id_salt("timer-project")
-                                .selected_text(
-                                    projects
-                                        .iter()
-                                        .find(|project| Some(project.id) == selected)
-                                        .map_or("Выберите проект", |project| {
-                                            project.name.as_str()
-                                        }),
-                                )
-                                .width(project_width)
-                                .truncate()
-                                .icon(chevron(palette.muted))
-                                .show_ui(ui, |ui| {
-                                    for project in projects {
-                                        ui.selectable_value(
-                                            &mut self.project,
-                                            Some(project.id),
-                                            &project.name,
-                                        );
-                                    }
-                                })
-                                .response
-                                .labelled_by(label.id);
+                            project_combo(
+                                ui,
+                                palette,
+                                "timer-project",
+                                project_width,
+                                &projects,
+                                &mut self.project,
+                            )
+                            .labelled_by(label.id);
                         });
                     });
                     if selected != self.project {
                         self.tag = None;
                     }
-                    let tags = data.map_or(&[][..], |data| data.tags.as_slice());
-                    let belongs = |tag: &&tagtime::Tag| Some(tag.project_id) == self.project;
+                    let tags: Vec<&Tag> = data.map_or_else(Vec::new, |data| {
+                        data.tags
+                            .iter()
+                            .filter(|tag| Some(tag.project_id) == self.project)
+                            .collect()
+                    });
                     ui.vertical(|ui| {
                         let label = ui.weak("Тег");
-                        let tag = tags
-                            .iter()
-                            .filter(belongs)
-                            .find(|tag| Some(tag.id) == self.tag);
-                        ui.add_enabled_ui(tags.iter().any(|tag| belongs(&tag)), |ui| {
-                            egui::ComboBox::from_id_salt("timer-tag")
-                                .selected_text(tag.map_or("Без тега", |tag| tag.name.as_str()))
-                                .width(tag_width)
-                                .truncate()
-                                .icon(chevron(palette.muted))
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut self.tag, None, "Без тега");
-                                    for tag in tags.iter().filter(belongs) {
-                                        ui.selectable_value(&mut self.tag, Some(tag.id), &tag.name);
-                                    }
-                                })
-                                .response
+                        ui.add_enabled_ui(!tags.is_empty(), |ui| {
+                            tag_combo(ui, palette, "timer-tag", tag_width, &tags, &mut self.tag)
                                 .labelled_by(label.id);
                         });
                     });
@@ -505,6 +531,7 @@ impl Desktop {
                             id: Uuid::new_v4(),
                             project_id,
                             tag_id: self.tag,
+                            replace: None,
                         });
                     }
                 },
@@ -522,7 +549,7 @@ impl Desktop {
             .as_ref()
             .is_some_and(|home| home.dashboard.has_more);
         let mut next = None;
-        let mut editor = None;
+        let mut picked = None;
         ui.horizontal(|ui| {
             ui.add_space(9.0);
             ui.label(semibold("История", 15.0));
@@ -569,7 +596,8 @@ impl Desktop {
             self.send(Request::Load(page));
         }
         let Some(home) = &self.home else { return };
-        if home.dashboard.history.is_empty() {
+        let data = &home.dashboard;
+        if data.history.is_empty() {
             ui.add_space(7.0);
             ui.horizontal(|ui| {
                 ui.add_space(9.0);
@@ -583,7 +611,7 @@ impl Desktop {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    let rows: Vec<_> = home.dashboard.history.iter().map(HistoryRow::new).collect();
+                    let rows: Vec<_> = data.history.iter().map(HistoryRow::new).collect();
                     let today = Local::now().date_naive();
                     for group in rows.chunk_by(|a, b| a.date() == b.date()) {
                         ui.add_space(7.0);
@@ -603,23 +631,48 @@ impl Desktop {
                             });
                         });
                         for row in group {
-                            if history_row(ui, palette, &home.dashboard, row) {
-                                editor = Some(Editor::delete(
-                                    "Удалить запись?",
-                                    format!(
-                                        "{} · {}",
-                                        entry_name(&home.dashboard, row.entry),
-                                        clock(row.seconds, false)
-                                    ),
-                                    Action::DeleteEntry { id: row.entry.id },
-                                ));
+                            if let Some(choice) = history_row(ui, palette, data, row) {
+                                picked = Some((choice, row.entry.clone()));
                             }
                         }
                     }
                 });
         });
-        if let Some(editor) = editor {
-            self.open_editor(editor);
+        let Some((choice, entry)) = picked else {
+            return;
+        };
+        match choice {
+            RowAction::Continue => {
+                let replace = data.active.as_ref().map(|active| active.id);
+                self.project = Some(entry.project_id);
+                self.tag = entry.tag_id;
+                self.send(Request::Change {
+                    action: Action::Start {
+                        id: Uuid::new_v4(),
+                        project_id: entry.project_id,
+                        tag_id: entry.tag_id,
+                        replace,
+                    },
+                    page,
+                });
+            }
+            RowAction::Edit => {
+                if let Some(form) = EntryForm::new(&entry) {
+                    self.open_editor(Editor::Entry(form));
+                }
+            }
+            RowAction::Delete => {
+                let name = format!(
+                    "{} · {}",
+                    entry_name(data, &entry),
+                    clock(HistoryRow::new(&entry).seconds, false)
+                );
+                self.open_editor(Editor::delete(
+                    "Удалить запись?",
+                    name,
+                    Action::DeleteEntry { id: entry.id },
+                ));
+            }
         }
     }
 
@@ -627,66 +680,686 @@ impl Desktop {
         let Some(editor) = &mut self.editor else {
             return;
         };
-        let mut cancel = false;
-        let mut submit = false;
-        let notice = &self.notice;
+        let pending = self.pending;
+        let notice = self.notice.as_ref();
+        let data = self.home.as_ref().map(|home| &home.dashboard);
+        let mut outcome = None;
+        let width = match editor {
+            Editor::Entry(_) => 396.0,
+            Editor::Project { .. } | Editor::Tag { .. } => 352.0,
+            Editor::Delete { .. } => 296.0,
+        };
         let response = egui::Modal::new(egui::Id::new("editor"))
-            .frame(palette.card())
+            .frame(palette.card().inner_margin(egui::Margin::symmetric(22, 19)))
             .show(ctx, |ui| {
-                ui.set_width(296.0);
-                ui.label(semibold(editor.title, 17.0));
-                ui.add_space(5.0);
-                ui.add_enabled_ui(!self.pending, |ui| {
-                    match &mut editor.input {
-                        EditorInput::Name { name, .. } => {
-                            let input = field(ui, "Название", name, "", false);
-                            if editor.focus_name {
-                                input.request_focus();
-                                editor.focus_name = false;
+                ui.set_width(width);
+                ui.horizontal(|ui| {
+                    ui.label(semibold(editor.title(), 15.0));
+                    if matches!(editor, Editor::Entry(_)) {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if icon_button(ui, palette, Icon::Close, "Закрыть", !pending).clicked()
+                            {
+                                outcome = Some(Outcome::Cancel);
                             }
-                            submit = input.lost_focus()
-                                && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                        });
+                    }
+                });
+                ui.add_space(6.0);
+                ui.add_enabled_ui(!pending, |ui| {
+                    let submit = match editor {
+                        Editor::Project {
+                            name, color, focus, ..
+                        } => {
+                            let submit = name_field(ui, name, focus);
+                            ui.add_space(6.0);
+                            ui.label(RichText::new("Цвет").size(12.0).weak());
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                for choice in Color::ALL {
+                                    let swatch = palette.swatch(choice);
+                                    if color_swatch(
+                                        ui,
+                                        palette,
+                                        swatch,
+                                        choice.label(),
+                                        *color == choice,
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        *color = choice;
+                                    }
+                                }
+                            });
+                            ui.label(
+                                RichText::new("Теги без своего цвета берут цвет проекта.")
+                                    .size(11.5)
+                                    .color(palette.dim),
+                            );
+                            submit
                         }
-                        EditorInput::Delete { name, .. } => {
+                        Editor::Tag {
+                            project_id,
+                            name,
+                            color,
+                            focus,
+                            ..
+                        } => {
+                            let submit = name_field(ui, name, focus);
+                            ui.add_space(6.0);
+                            ui.label(RichText::new("Цвет").size(12.0).weak());
+                            let inherited = data
+                                .and_then(|data| data.project(*project_id))
+                                .map_or(Color::Blue, |project| project.color);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                if color_swatch(
+                                    ui,
+                                    palette,
+                                    palette.swatch(inherited),
+                                    "Цвет проекта",
+                                    color.is_none(),
+                                    false,
+                                )
+                                .clicked()
+                                {
+                                    *color = None;
+                                }
+                                ui.add_space(6.0);
+                                for choice in Color::ALL {
+                                    let swatch = palette.swatch(choice);
+                                    if color_swatch(
+                                        ui,
+                                        palette,
+                                        swatch,
+                                        choice.label(),
+                                        *color == Some(choice),
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        *color = Some(choice);
+                                    }
+                                }
+                            });
+                            ui.label(
+                                RichText::new("Первый вариант — цвет проекта.")
+                                    .size(11.5)
+                                    .color(palette.dim),
+                            );
+                            submit
+                        }
+                        Editor::Entry(form) => entry_form(ui, palette, data, form),
+                        Editor::Delete { name, .. } => {
                             ui.label(
                                 RichText::new(format!("{name}. Это действие нельзя отменить."))
                                     .color(palette.muted),
                             );
+                            false
                         }
+                    };
+                    if submit {
+                        outcome = Some(Outcome::Submit);
                     }
                     if let Some(notice) = notice {
+                        ui.add_space(2.0);
                         ui.colored_label(palette.danger, &notice.message);
                     }
                     ui.add_space(8.0);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().button_padding = vec2(14.0, 7.0);
-                        let button = match editor.input {
-                            EditorInput::Name { .. } => palette.primary("Сохранить"),
-                            EditorInput::Delete { .. } => palette.danger_button("Удалить"),
-                        };
-                        submit |= ui.add(button.min_size(vec2(0.0, 32.0))).clicked();
-                        cancel = ui
-                            .add(
-                                egui::Button::new("Отмена")
-                                    .corner_radius(8)
-                                    .min_size(vec2(0.0, 32.0)),
-                            )
-                            .clicked();
-                    });
+                    if !matches!(editor, Editor::Delete { .. }) {
+                        ui.separator();
+                        ui.add_space(4.0);
+                    }
+                    if let Some(chosen) = editor_buttons(ui, palette, editor) {
+                        outcome = Some(chosen);
+                    }
                 });
-                if self.pending {
+                if pending {
                     ui.spinner();
                 }
             });
-        if !self.pending && (cancel || response.should_close()) {
-            self.editor = None;
-            self.notice = None;
-        } else if submit {
-            let action = editor.action();
-            let page = self.home.as_ref().map_or(0, |home| home.page);
-            self.send(Request::Change { action, page });
+        if pending {
+            return;
+        }
+        if outcome.is_none() && response.should_close() {
+            outcome = Some(Outcome::Cancel);
+        }
+        let page = self.home.as_ref().map_or(0, |home| home.page);
+        match outcome {
+            None => {}
+            Some(Outcome::Cancel) => {
+                self.editor = None;
+                self.notice = None;
+            }
+            Some(Outcome::Submit) => match self.editor.as_ref().map(Editor::action) {
+                Some(Ok(action)) => self.send(Request::Change { action, page }),
+                Some(Err(message)) => self.report(message, true),
+                None => {}
+            },
+            Some(Outcome::Send(action)) => self.send(Request::Change { action, page }),
+            Some(Outcome::Open(editor)) => {
+                self.notice = None;
+                self.editor = Some(*editor);
+            }
         }
     }
+}
+
+enum Outcome {
+    Cancel,
+    Submit,
+    Send(Action),
+    Open(Box<Editor>),
+}
+
+/// The footer of a dialog: destructive and archive actions on the left, cancel and save on the right.
+fn editor_buttons(ui: &mut egui::Ui, palette: &Palette, editor: &Editor) -> Option<Outcome> {
+    let mut outcome = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().button_padding = vec2(12.0, 7.0);
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let height = vec2(0.0, 34.0);
+        if let Editor::Project {
+            id: Some(id),
+            archived,
+            ..
+        } = editor
+        {
+            let (label, icon) = if *archived {
+                ("Из архива", Icon::Restore)
+            } else {
+                ("В архив", Icon::Archive)
+            };
+            let button = icon_text_button(ui, palette, icon, label, height.y);
+            if button.clicked() {
+                outcome = Some(Outcome::Send(Action::ArchiveProject {
+                    id: *id,
+                    archived: !archived,
+                }));
+            }
+        }
+        if let Some(confirm) = deletion(editor)
+            && ui
+                .add(
+                    palette
+                        .text_button("Удалить", palette.danger)
+                        .min_size(height),
+                )
+                .clicked()
+        {
+            outcome = Some(Outcome::Open(Box::new(confirm)));
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let button = match editor {
+                Editor::Delete { .. } => palette.danger_button("Удалить"),
+                _ => palette.primary("Сохранить"),
+            };
+            if ui.add(button.min_size(height)).clicked() {
+                outcome = Some(Outcome::Submit);
+            }
+            if ui
+                .add(palette.secondary("Отмена").min_size(height))
+                .clicked()
+            {
+                outcome = Some(Outcome::Cancel);
+            }
+        });
+    });
+    outcome
+}
+
+/// A frameless button with an icon before its text, such as "В архив".
+fn icon_text_button(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    icon: Icon,
+    label: &str,
+    height: f32,
+) -> egui::Response {
+    let font = egui::FontId::proportional(13.0);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, palette.muted);
+    let size = vec2(galley.size().x + 40.0, height);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), label)
+    });
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        if response.hovered() || response.has_focus() {
+            painter.rect_filled(rect, 8, palette.hover);
+        }
+        icon.paint(painter, rect.left_center() + vec2(17.0, 0.0), palette.muted);
+        let text = rect.left_center() + vec2(30.0, -galley.size().y / 2.0);
+        painter.galley(text, galley, palette.muted);
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// The confirmation that deletes what a dialog edits, if it already exists.
+fn deletion(editor: &Editor) -> Option<Editor> {
+    let (title, name, action) = match editor {
+        Editor::Project {
+            id: Some(id), name, ..
+        } => (
+            "Удалить проект?",
+            name.clone(),
+            Action::DeleteProject { id: *id },
+        ),
+        Editor::Tag {
+            id: Some(id), name, ..
+        } => ("Удалить тег?", name.clone(), Action::DeleteTag { id: *id }),
+        Editor::Entry(form) => (
+            "Удалить запись?",
+            format!("Запись {} {}", form.start_date, form.start_time),
+            Action::DeleteEntry { id: form.id },
+        ),
+        _ => return None,
+    };
+    Some(Editor::delete(title, name, action))
+}
+
+/// The name input of the project and tag dialogs. Returns true when Enter submits it.
+fn name_field(ui: &mut egui::Ui, name: &mut String, focus: &mut bool) -> bool {
+    let input = field(ui, "Название", name, "", false);
+    if std::mem::take(focus) {
+        input.request_focus();
+    }
+    input.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter))
+}
+
+/// The fields of an entry: project, tag, start, end, duration and the day timeline.
+fn entry_form(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    data: Option<&Dashboard>,
+    form: &mut EntryForm,
+) -> bool {
+    let empty = Vec::new();
+    let projects: Vec<&Project> = data.map_or(empty, |data| {
+        data.projects
+            .iter()
+            .filter(|project| !project.archived || project.id == form.project)
+            .collect()
+    });
+    ui.horizontal(|ui| {
+        ui.spacing_mut().interact_size.y = 35.0;
+        let half = (ui.available_width() - 10.0) / 2.0;
+        let before = form.project;
+        ui.vertical(|ui| {
+            ui.set_width(half);
+            let label = ui.label(RichText::new("Проект").size(12.0).weak());
+            let mut selected = Some(form.project);
+            project_combo(ui, palette, "entry-project", half, &projects, &mut selected)
+                .labelled_by(label.id);
+            form.project = selected.unwrap_or(form.project);
+        });
+        if before != form.project {
+            form.tag = None;
+        }
+        let tags: Vec<&Tag> = data.map_or_else(Vec::new, |data| {
+            data.tags
+                .iter()
+                .filter(|tag| tag.project_id == form.project)
+                .collect()
+        });
+        ui.vertical(|ui| {
+            ui.set_width(half);
+            let label = ui.label(RichText::new("Тег").size(12.0).weak());
+            ui.add_enabled_ui(!tags.is_empty(), |ui| {
+                tag_combo(ui, palette, "entry-tag", half, &tags, &mut form.tag)
+                    .labelled_by(label.id);
+            });
+        });
+    });
+    ui.add_space(8.0);
+    let mut submit = false;
+    egui::Grid::new("entry-times")
+        .num_columns(2)
+        .spacing(vec2(12.0, 8.0))
+        .min_col_width(84.0)
+        .show(ui, |ui| {
+            for (label, field) in [("Начало", Field::Start), ("Конец", Field::End)] {
+                let label = ui.label(RichText::new(label).size(12.0).weak());
+                ui.horizontal(|ui| {
+                    let invalid = form.invalid(field);
+                    let (date, time) = match field {
+                        Field::Start => (&mut form.start_date, &mut form.start_time),
+                        _ => (&mut form.end_date, &mut form.end_time),
+                    };
+                    let date = time_input(ui, palette, date, 116.0, invalid, "ДД.ММ.ГГГГ")
+                        .labelled_by(label.id);
+                    let time =
+                        time_input(ui, palette, time, 76.0, invalid, "ЧЧ:ММ").labelled_by(label.id);
+                    submit |= entered(ui, &date) || entered(ui, &time);
+                    if date.changed() || time.changed() {
+                        form.changed(field);
+                    }
+                });
+                ui.end_row();
+            }
+            let label = ui.label(RichText::new("Длительность").size(12.0).weak());
+            ui.horizontal(|ui| {
+                let invalid = form.invalid(Field::Duration);
+                let input = time_input(ui, palette, &mut form.duration, 100.0, invalid, "Ч:ММ:СС")
+                    .labelled_by(label.id);
+                submit |= entered(ui, &input);
+                if input.changed() {
+                    form.changed(Field::Duration);
+                }
+                ui.label(
+                    RichText::new("сдвигает конец")
+                        .size(12.0)
+                        .color(palette.dim),
+                );
+            });
+            ui.end_row();
+        });
+    if let Some(data) = data {
+        ui.add_space(10.0);
+        day_timeline(ui, palette, data, form);
+    }
+    submit
+}
+
+fn entered(ui: &egui::Ui, response: &egui::Response) -> bool {
+    response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter))
+}
+
+fn time_input(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    value: &mut String,
+    width: f32,
+    invalid: bool,
+    hint: &str,
+) -> egui::Response {
+    let response = ui.add(
+        egui::TextEdit::singleline(value)
+            .font(egui::FontId::monospace(13.0))
+            .desired_width(width - 20.0)
+            .min_size(vec2(width, 32.0))
+            .margin(egui::Margin::symmetric(10, 4))
+            .vertical_align(Align::Center)
+            .char_limit(16)
+            .hint_text(hint),
+    );
+    if invalid {
+        ui.painter().rect_stroke(
+            response.rect,
+            7,
+            Stroke::new(1.0_f32, palette.danger),
+            egui::StrokeKind::Inside,
+        );
+    }
+    response
+}
+
+/// A 24-hour bar for the entry's start day: the entry in its colour, other entries in grey.
+fn day_timeline(ui: &mut egui::Ui, palette: &Palette, data: &Dashboard, form: &EntryForm) {
+    let Some(start) = form.start() else { return };
+    let midnight = start.date().and_time(chrono::NaiveTime::MIN);
+    let width = ui.available_width();
+    let (bar, _) = ui.allocate_exact_size(vec2(width, 8.0), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(bar, 4, palette.hover);
+    let share =
+        |time: NaiveDateTime| ((time - midnight).num_seconds() as f32 / 86_400.0).clamp(0.0, 1.0);
+    let segment = |from: NaiveDateTime, to: NaiveDateTime, color: Color32| {
+        let (a, b) = (share(from), share(to));
+        if b <= 0.0 || a >= 1.0 || to < from {
+            return;
+        }
+        let left = bar.left() + a * width;
+        let right = (bar.left() + b * width).max(left + 3.0).min(bar.right());
+        painter.rect_filled(
+            egui::Rect::from_x_y_ranges(left..=right, bar.y_range()),
+            4,
+            color,
+        );
+    };
+    let naive = |raw: &str| local_time(raw).map(|time| time.naive_local());
+    for entry in data.history.iter().filter(|entry| entry.id != form.id) {
+        if let (Some(from), Some(to)) = (
+            naive(&entry.started_at),
+            entry.stopped_at.as_deref().and_then(naive),
+        ) && to > midnight
+        {
+            segment(from, to, palette.line);
+        }
+    }
+    let color = palette.swatch(data.color_of(form.project, form.tag));
+    segment(start, form.end().unwrap_or(start).max(start), color);
+    ui.add_space(2.0);
+    let (labels, _) = ui.allocate_exact_size(vec2(width, 14.0), egui::Sense::hover());
+    for (index, text) in ["00:00", "06:00", "12:00", "18:00", "24:00"]
+        .iter()
+        .enumerate()
+    {
+        let (x, align) = match index {
+            0 => (labels.left(), egui::Align2::LEFT_CENTER),
+            4 => (labels.right(), egui::Align2::RIGHT_CENTER),
+            _ => (
+                labels.left() + width * index as f32 / 4.0,
+                egui::Align2::CENTER_CENTER,
+            ),
+        };
+        ui.painter().text(
+            egui::pos2(x, labels.center().y),
+            align,
+            *text,
+            egui::FontId::monospace(11.0),
+            palette.dim,
+        );
+    }
+}
+
+/// A round colour choice. `filled` is false for the "use the project colour" option.
+fn color_swatch(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    color: Color32,
+    label: &str,
+    selected: bool,
+    filled: bool,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(32.0, 32.0), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::RadioButton,
+            response.enabled(),
+            selected,
+            label,
+        )
+    });
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let center = rect.center();
+        if filled {
+            painter.circle_filled(center, 11.0, color);
+        } else {
+            painter.circle_stroke(center, 10.0, Stroke::new(2.0_f32, color));
+            painter.line_segment(
+                [center + vec2(-5.0, 5.0), center + vec2(5.0, -5.0)],
+                Stroke::new(1.5_f32, color),
+            );
+        }
+        if selected {
+            painter.circle_stroke(center, 14.0, Stroke::new(2.0_f32, color));
+        } else if response.hovered() || response.has_focus() {
+            painter.circle_stroke(center, 14.0, Stroke::new(1.0_f32, palette.line));
+        }
+    }
+    response
+        .on_hover_text(label)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// What a combo box option shows before its text.
+#[derive(Clone, Copy)]
+enum Mark {
+    None,
+    Dot(Color32),
+    Hash(Color32),
+}
+
+fn marked_text(text: &str, mark: Mark) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let indent = if matches!(mark, Mark::None) {
+        0.0
+    } else {
+        17.0
+    };
+    job.append(
+        text,
+        indent,
+        egui::TextFormat::simple(egui::FontId::proportional(13.0), Color32::PLACEHOLDER),
+    );
+    job
+}
+
+fn paint_mark(ui: &egui::Ui, rect: egui::Rect, mark: Mark) {
+    let center = egui::pos2(
+        rect.left() + ui.spacing().button_padding.x + 5.0,
+        rect.center().y,
+    );
+    match mark {
+        Mark::None => {}
+        Mark::Dot(color) => dot(ui, center, color),
+        Mark::Hash(color) => Icon::Hash.paint(ui.painter(), center, color),
+    }
+}
+
+fn marked_combo(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    salt: &str,
+    width: f32,
+    value: &mut Option<Uuid>,
+    options: &[(Option<Uuid>, Mark, &str)],
+    placeholder: &str,
+) -> egui::Response {
+    let (mark, text) = options
+        .iter()
+        .find(|(id, ..)| id == value)
+        .map_or((Mark::None, placeholder), |(_, mark, text)| (*mark, *text));
+    let response = egui::ComboBox::from_id_salt(salt)
+        .selected_text(marked_text(text, mark))
+        .width(width)
+        .truncate()
+        .icon(chevron(palette.muted))
+        .show_ui(ui, |ui| {
+            for (id, mark, text) in options {
+                let option = ui.selectable_label(value == id, marked_text(text, *mark));
+                paint_mark(ui, option.rect, *mark);
+                if option.clicked() {
+                    *value = *id;
+                }
+            }
+        })
+        .response;
+    paint_mark(ui, response.rect, mark);
+    response
+}
+
+fn project_combo(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    salt: &str,
+    width: f32,
+    projects: &[&Project],
+    value: &mut Option<Uuid>,
+) -> egui::Response {
+    let options: Vec<_> = projects
+        .iter()
+        .map(|project| {
+            (
+                Some(project.id),
+                Mark::Dot(palette.swatch(project.color)),
+                project.name.as_str(),
+            )
+        })
+        .collect();
+    marked_combo(ui, palette, salt, width, value, &options, "Выберите проект")
+}
+
+fn tag_combo(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    salt: &str,
+    width: f32,
+    tags: &[&Tag],
+    value: &mut Option<Uuid>,
+) -> egui::Response {
+    let options: Vec<_> = std::iter::once((None, Mark::None, "Без тега"))
+        .chain(tags.iter().map(|tag| {
+            (
+                Some(tag.id),
+                Mark::Hash(tag_color(palette, tag)),
+                tag.name.as_str(),
+            )
+        }))
+        .collect();
+    marked_combo(ui, palette, salt, width, value, &options, "Без тега")
+}
+
+fn tag_color(palette: &Palette, tag: &Tag) -> Color32 {
+    tag.color.map_or(palette.dim, |color| palette.swatch(color))
+}
+
+/// A tag in the sidebar tree. Returns a dialog to open when its actions are used.
+fn tag_row(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    tag: &Tag,
+    selection: &mut Option<Uuid>,
+) -> Option<Editor> {
+    let selected = *selection == Some(tag.id);
+    let row = egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 26.0));
+    let hovered = ui.rect_contains_pointer(row);
+    let mut editor = None;
+    egui::Frame::new()
+        .corner_radius(6)
+        .fill(if selected || hovered {
+            palette.hover
+        } else {
+            Color32::TRANSPARENT
+        })
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let (slot, _) = ui.allocate_exact_size(vec2(20.0, 24.0), egui::Sense::hover());
+                Icon::Hash.paint(ui.painter(), slot.center(), tag_color(palette, tag));
+                let width = (ui.available_width() - 52.0).max(1.0);
+                let label = if selected {
+                    semibold(&tag.name, 13.0).color(palette.text)
+                } else {
+                    RichText::new(&tag.name).color(palette.muted)
+                };
+                if line_label(ui, vec2(width, 24.0), label, egui::Sense::click())
+                    .on_hover_text(&tag.name)
+                    .clicked()
+                {
+                    *selection = if selected { None } else { Some(tag.id) };
+                }
+                if icon_button_revealed(ui, palette, Icon::Edit, "Настроить тег", true, hovered)
+                    .clicked()
+                {
+                    editor = Some(Editor::tag(tag.project_id, Some(tag)));
+                }
+                if icon_button_revealed(ui, palette, Icon::Close, "Удалить тег", true, hovered)
+                    .clicked()
+                {
+                    editor = Some(Editor::delete(
+                        "Удалить тег?",
+                        tag.name.clone(),
+                        Action::DeleteTag { id: tag.id },
+                    ));
+                }
+            });
+        });
+    editor
 }
 
 fn chevron(
@@ -935,34 +1608,60 @@ impl<'a> HistoryRow<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum RowAction {
+    Continue,
+    Edit,
+    Delete,
+}
+
 fn history_row(
     ui: &mut egui::Ui,
     palette: &Palette,
     data: &Dashboard,
     row: &HistoryRow<'_>,
-) -> bool {
-    let rect = egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 33.0));
+) -> Option<RowAction> {
+    let rect = egui::Rect::from_min_size(
+        ui.cursor().min,
+        vec2(ui.available_width(), HISTORY_ROW_HEIGHT),
+    );
     let hovered = ui.rect_contains_pointer(rect);
-    let fill = if hovered {
-        palette.hover
-    } else {
-        egui::Color32::TRANSPARENT
-    };
+    // Registered before the buttons so that the buttons take their own clicks.
+    let open = ui
+        .interact(
+            rect,
+            ui.id().with(("entry", row.entry.id)),
+            egui::Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked();
+    let archived = data
+        .project(row.entry.project_id)
+        .is_none_or(|project| project.archived);
+    let mut chosen = open.then_some(RowAction::Edit);
     egui::Frame::new()
-        .fill(fill)
+        .fill(if hovered {
+            palette.hover
+        } else {
+            Color32::TRANSPARENT
+        })
         .corner_radius(7)
         .inner_margin(egui::Margin::symmetric(8, 2))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 let text = RichText::new(row.interval()).monospace().size(11.5).weak();
                 line_label(ui, vec2(89.0, 27.0), text, egui::Sense::hover());
-                let width = (ui.available_width() - 90.0).max(1.0);
+                let (slot, _) = ui.allocate_exact_size(vec2(8.0, 27.0), egui::Sense::hover());
+                let color = data.color_of(row.entry.project_id, row.entry.tag_id);
+                dot(ui, slot.center(), palette.swatch(color));
+                let width = (ui.available_width() - 150.0).max(1.0);
                 let (project, tag) = entry_names(data, row.entry);
                 let job = name_job(palette, project, tag, 13.0);
                 line_label(ui, vec2(width, 27.0), job, egui::Sense::hover())
                     .on_hover_text(entry_name(data, row.entry));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let delete = icon_button_revealed(
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    if icon_button_revealed(
                         ui,
                         palette,
                         Icon::Close,
@@ -970,19 +1669,50 @@ fn history_row(
                         true,
                         hovered,
                     )
-                    .clicked();
+                    .clicked()
+                    {
+                        chosen = Some(RowAction::Delete);
+                    }
+                    if icon_button_revealed(
+                        ui,
+                        palette,
+                        Icon::Edit,
+                        "Изменить запись",
+                        true,
+                        hovered,
+                    )
+                    .clicked()
+                    {
+                        chosen = Some(RowAction::Edit);
+                    }
+                    let label = if archived {
+                        "Проект в архиве: верните его, чтобы продолжить"
+                    } else {
+                        "Продолжить: запустить такую же запись"
+                    };
+                    if icon_button_colored(
+                        ui,
+                        palette,
+                        Icon::Play,
+                        label,
+                        !archived,
+                        hovered,
+                        palette.accent,
+                    )
+                    .clicked()
+                    {
+                        chosen = Some(RowAction::Continue);
+                    }
+                    ui.add_space(8.0);
                     ui.label(
                         RichText::new(clock(row.seconds, false))
                             .monospace()
                             .size(12.0),
                     );
-                    delete
-                })
-                .inner
-            })
-            .inner
-        })
-        .inner
+                });
+            });
+        });
+    chosen
 }
 
 #[cfg(test)]
@@ -1022,6 +1752,7 @@ mod tests {
             unavailable: false,
             notice: None,
             editor: None,
+            archive_open: false,
         };
         let output = ctx.run(
             egui::RawInput {

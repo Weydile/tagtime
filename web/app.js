@@ -10,12 +10,23 @@ const editorForm = byId("editor-form");
 const projectSelect = byId("timer-project");
 const tagSelect = byId("timer-tag");
 const openProjects = new Set();
+const COLORS = {
+  blue: ["#2f6feb", "Синий"],
+  green: ["#0e9f6e", "Зелёный"],
+  amber: ["#d97706", "Янтарный"],
+  pink: ["#db2777", "Розовый"],
+  violet: ["#7c3aed", "Фиолетовый"],
+  teal: ["#0891b2", "Бирюзовый"],
+  red: ["#dc2626", "Красный"],
+  gray: ["#6b7280", "Серый"],
+};
 
 let data = null;
 let page = 0;
 let syncedAt = 0;
 let busy = false;
 let edit = null;
+let colorChoice = null;
 
 class RequestError extends Error {
   constructor(message, status) {
@@ -132,6 +143,33 @@ function fillTags(selected = "") {
   byId("start").disabled = !projectSelect.value;
 }
 
+function projectById(id) {
+  return data?.projects.find((project) => project.id === id);
+}
+
+function colorOf(projectId, tagId) {
+  const tag = data?.tags.find((item) => item.id === tagId);
+  return tag?.color || projectById(projectId)?.color || "blue";
+}
+
+function paint(element, color) {
+  element.style.setProperty("--dot", (COLORS[color] || COLORS.blue)[0]);
+  return element;
+}
+
+function dot(color) {
+  const element = paint(node("span", "dot"), color);
+  element.setAttribute("aria-hidden", "true");
+  return element;
+}
+
+function suggestColor() {
+  const active = data.projects.filter((project) => !project.archived);
+  const names = Object.keys(COLORS);
+  return names.find((name) => !active.some((project) => project.color === name))
+    || names[active.length % names.length];
+}
+
 function namesFor(entry) {
   return {
     project: data.projects.find((project) => project.id === entry.project_id)?.name || "Проект",
@@ -153,7 +191,7 @@ function tick() {
 
 function renderTimer() {
   const active = data?.active;
-  const projects = data?.projects || [];
+  const projects = (data?.projects || []).filter((project) => !project.archived);
   const previousProject = projectSelect.value;
   const previousTag = tagSelect.value;
   const selectedProject = active?.project_id || previousProject;
@@ -170,7 +208,8 @@ function renderTimer() {
   context.hidden = !active;
   if (active) {
     const { project, tag } = namesFor(active);
-    context.textContent = tag ? project + " / " + tag : project;
+    context.replaceChildren(dot(colorOf(active.project_id, active.tag_id)),
+      document.createTextNode(tag ? project + " / " + tag : project));
   } else {
     context.textContent = "";
   }
@@ -193,9 +232,21 @@ function renderHistory() {
     const timestamp = new Date(entry.started_at);
     const start = node("time", "entry-meta", dateFormat.format(timestamp));
     start.dateTime = entry.started_at;
-    labels.append(node("span", "entry-label", tag ? project + " / " + tag : project), start);
+    const label = node("span", "entry-label");
+    label.append(dot(colorOf(entry.project_id, entry.tag_id)), document.createTextNode(tag ? project + " / " + tag : project));
+    labels.append(label, start);
     const elapsed = duration(Date.parse(entry.stopped_at) - timestamp.getTime());
-    row.append(labels, node("span", "duration", elapsed),
+    const archived = projectById(entry.project_id)?.archived !== false;
+    const play = button("▶", "icon-button play", () => mutate({
+      type: "start",
+      id: crypto.randomUUID(),
+      project_id: entry.project_id,
+      tag_id: entry.tag_id,
+      replace: data.active?.id || null,
+    }), archived ? "Проект в архиве: верните его, чтобы продолжить" : "Продолжить: запустить такую же запись");
+    play.disabled = archived;
+    row.append(labels, node("span", "duration", elapsed), play,
+      button("✎", "icon-button", () => editEntry(entry), "Изменить запись"),
       button("×", "icon-button", () => removeItem("entry", entry.id, project, tag), "Удалить запись"));
     list.append(row);
   }
@@ -213,6 +264,33 @@ function chooseProject(id) {
   projectSelect.focus();
 }
 
+function projectSettings(project) {
+  openEditor({
+    title: "Проект",
+    name: project.name,
+    colors: { value: project.color },
+    archive: { id: project.id, archived: project.archived },
+    onDelete: () => removeItem("project", project.id, project.name),
+    action: { type: "update_project", id: project.id },
+  });
+}
+
+function tagSettings(project, tag) {
+  openEditor({
+    title: tag ? "Тег" : "Новый тег",
+    detail: project.name,
+    name: tag?.name || "",
+    colors: { value: tag?.color || null, inherit: project.color },
+    onDelete: tag && (() => removeItem("tag", tag.id, tag.name)),
+    action: tag ? { type: "update_tag", id: tag.id } : { type: "add_tag", project_id: project.id },
+    onSaved: (name) => {
+      if (tag || data.active || project.archived) return;
+      chooseProject(project.id);
+      tagSelect.value = data.tags.find((item) => item.project_id === project.id && item.name === name)?.id || "";
+    },
+  });
+}
+
 function renderProjects() {
   const list = byId("projects-list");
   list.replaceChildren();
@@ -222,7 +300,7 @@ function renderProjects() {
     tagsByProject.get(tag.project_id).push(tag);
   }
 
-  for (const project of data?.projects || []) {
+  for (const project of (data?.projects || []).filter((item) => !item.archived)) {
     const row = node("li", "project-row");
     const details = node("details");
     details.open = openProjects.has(project.id);
@@ -233,35 +311,41 @@ function renderProjects() {
     const top = node("div", "project-tools");
     const pick = button("В таймер", "button light small", () => chooseProject(project.id));
     pick.hidden = Boolean(data.active);
-    top.append(pick,
-      button("✎", "icon-button", () => rename("project", project), "Переименовать проект"),
-      button("×", "icon-button", () => removeItem("project", project.id, project.name), "Удалить проект"));
+    top.append(pick, button("✎", "icon-button", () => projectSettings(project), "Настроить проект"));
     const tagList = node("ul", "tag-list");
     for (const tag of tagsByProject.get(project.id) || []) {
       const tagRow = node("li", "tag-row");
-      tagRow.append(node("span", "tag-name", tag.name),
-        button("✎", "icon-button", () => rename("tag", tag), "Переименовать тег"),
+      const hash = node("span", "tag-hash", "#");
+      if (tag.color) paint(hash, tag.color).classList.add("colored");
+      hash.setAttribute("aria-hidden", "true");
+      tagRow.append(hash, node("span", "tag-name", tag.name),
+        button("✎", "icon-button", () => tagSettings(project, tag), "Настроить тег"),
         button("×", "icon-button", () => removeItem("tag", tag.id, tag.name), "Удалить тег"));
       tagList.append(tagRow);
     }
     const content = node("div", "tag-content");
-    content.append(top, tagList, button("+ Тег", "button light small", () => openEditor({
-      title: "Новый тег",
-      detail: project.name,
-      action: { type: "add_tag", project_id: project.id },
-      onSaved: (name) => {
-        if (data.active) return;
-        chooseProject(project.id);
-        tagSelect.value = data.tags.find((tag) => tag.project_id === project.id && tag.name === name)?.id || "";
-      },
-    })));
-    details.append(node("summary", "project-summary", project.name), content);
+    content.append(top, tagList, button("+ Тег", "button light small", () => tagSettings(project)));
+    const summary = node("summary", "project-summary");
+    summary.append(dot(project.color), document.createTextNode(project.name));
+    details.append(summary, content);
     row.append(details);
     list.append(row);
   }
   list.hidden = !list.children.length;
   byId("projects-empty").hidden = !list.hidden;
   byId("new-project").disabled = !data;
+
+  const archived = (data?.projects || []).filter((project) => project.archived);
+  const archiveList = byId("archive-list");
+  archiveList.replaceChildren(...archived.map((project) => {
+    const row = node("li", "archive-row");
+    row.append(dot(project.color), node("span", "tag-name", project.name),
+      button("Вернуть", "button light small", () => mutate({ type: "archive_project", id: project.id, archived: false })),
+      button("✎", "icon-button", () => projectSettings(project), "Настроить проект"));
+    return row;
+  }));
+  byId("archive").hidden = !archived.length;
+  byId("archive-summary").textContent = "Архив · " + archived.length;
 }
 
 function render() {
@@ -277,6 +361,7 @@ function setBusy(value) {
   byId("save-editor").disabled = value;
   byId("cancel-editor").disabled = value;
   byId("editor-name").disabled = value;
+  editorForm.inert = value;
 }
 
 function handleError(error, noticeId) {
@@ -321,6 +406,24 @@ async function mutate(action, { onSaved, targetPage = page } = {}) {
   }
 }
 
+function renderColors(selected, inherit) {
+  const box = byId("color-options");
+  const choices = inherit ? [[null, inherit, "Цвет проекта"]] : [];
+  for (const [name, [, label]] of Object.entries(COLORS)) choices.push([name, name, label]);
+  box.replaceChildren(...choices.map(([value, color, label]) => {
+    const choice = button("", value === null ? "swatch inherit" : "swatch", () => {
+      colorChoice = value;
+      renderColors(value, inherit);
+      box.querySelector("[aria-pressed=true]")?.focus();
+    }, label);
+    choice.setAttribute("aria-pressed", String(value === selected));
+    return paint(choice, color);
+  }));
+  byId("color-hint").textContent = inherit
+    ? "Первый вариант — цвет проекта."
+    : "Теги без своего цвета берут цвет проекта.";
+}
+
 function openEditor(options) {
   if (busy) return;
   edit = options;
@@ -329,27 +432,29 @@ function openEditor(options) {
   const detail = byId("editor-detail");
   detail.textContent = options.detail || "";
   detail.hidden = !options.detail;
-  byId("editor-field").hidden = Boolean(options.remove);
+  const named = !options.remove && !options.entry;
+  byId("editor-field").hidden = !named;
   const input = byId("editor-name");
-  input.required = !options.remove;
+  input.required = named;
   input.value = options.name || "";
+  byId("editor-colors").hidden = !options.colors;
+  colorChoice = options.colors?.value ?? null;
+  if (options.colors) renderColors(colorChoice, options.colors.inherit);
+  byId("entry-fields").hidden = !options.entry;
+  if (options.entry) fillEntry(options.entry);
+  const archive = byId("archive-editor");
+  archive.hidden = !options.archive;
+  archive.textContent = options.archive?.archived ? "Из архива" : "В архив";
+  byId("delete-editor").hidden = !options.onDelete;
   const save = byId("save-editor");
   save.textContent = options.remove ? "Удалить" : "Сохранить";
   save.className = options.remove ? "button danger" : "button primary";
-  editor.showModal();
+  if (!editor.open) editor.showModal();
   if (options.remove) byId("cancel-editor").focus();
-  else {
+  else if (named) {
     input.focus();
     input.select();
-  }
-}
-
-function rename(kind, item) {
-  openEditor({
-    title: kind === "project" ? "Переименовать проект" : "Переименовать тег",
-    name: item.name,
-    action: { type: "rename_" + kind, id: item.id },
-  });
+  } else byId("entry-start").focus();
 }
 
 function removeItem(kind, id, name, tag) {
@@ -360,6 +465,72 @@ function removeItem(kind, id, name, tag) {
     remove: true,
     action: { type: "delete_" + kind, id },
   });
+}
+
+const pad = (part) => String(part).padStart(2, "0");
+
+function localValue(date) {
+  return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate())
+    + "T" + pad(date.getHours()) + ":" + pad(date.getMinutes()) + ":" + pad(date.getSeconds());
+}
+
+function parseDuration(text) {
+  const match = /^\s*(\d{1,4}):([0-5]\d)(?::([0-5]\d))?\s*$/.exec(text);
+  return match ? ((+match[1] * 60 + +match[2]) * 60 + +(match[3] || 0)) * 1000 : null;
+}
+
+function fillEntryTags(selected) {
+  const project = byId("entry-project").value;
+  const tags = data.tags.filter((tag) => tag.project_id === project);
+  const select = byId("entry-tag");
+  select.replaceChildren(option("", "Без тега"), ...tags.map((tag) => option(tag.id, tag.name)));
+  select.value = tags.some((tag) => tag.id === selected) ? selected : "";
+  select.disabled = tags.length === 0;
+}
+
+function fillEntry(entry) {
+  const projects = data.projects.filter((project) => !project.archived || project.id === entry.project_id);
+  const select = byId("entry-project");
+  select.replaceChildren(...projects.map((project) => option(project.id, project.name)));
+  select.value = entry.project_id;
+  fillEntryTags(entry.tag_id || "");
+  byId("entry-start").value = localValue(new Date(entry.started_at));
+  byId("entry-end").value = localValue(new Date(entry.stopped_at));
+  syncDuration();
+}
+
+function syncDuration() {
+  const start = Date.parse(byId("entry-start").value);
+  const end = Date.parse(byId("entry-end").value);
+  if (end >= start) byId("entry-duration").value = duration(end - start);
+}
+
+function editEntry(entry) {
+  const { project, tag } = namesFor(entry);
+  openEditor({
+    title: "Запись",
+    detail: tag ? project + " / " + tag : project,
+    entry,
+    onDelete: () => removeItem("entry", entry.id, project, tag),
+  });
+}
+
+function entryAction() {
+  const start = new Date(byId("entry-start").value);
+  const end = new Date(byId("entry-end").value);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+    throw new Error("Укажите начало и конец записи.");
+  }
+  if (end < start) throw new Error("Конец записи раньше начала.");
+  if (end.getTime() - Date.now() > 60_000) throw new Error("Конец записи не может быть в будущем.");
+  return {
+    type: "update_entry",
+    id: edit.entry.id,
+    project_id: byId("entry-project").value,
+    tag_id: byId("entry-tag").value || null,
+    started_at: start.toISOString(),
+    stopped_at: end.toISOString(),
+  };
 }
 
 authForm.addEventListener("submit", async (event) => {
@@ -427,6 +598,7 @@ byId("prev-page").addEventListener("click", () => refresh(Math.max(0, page - 1))
 byId("next-page").addEventListener("click", () => refresh(page + 1));
 byId("new-project").addEventListener("click", () => openEditor({
   title: "Новый проект",
+  colors: { value: suggestColor() },
   action: { type: "add_project" },
   onSaved: (name) => {
     if (data.active) return;
@@ -436,17 +608,41 @@ byId("new-project").addEventListener("click", () => openEditor({
 }));
 
 byId("cancel-editor").addEventListener("click", () => editor.close());
+byId("delete-editor").addEventListener("click", () => edit?.onDelete?.());
+byId("archive-editor").addEventListener("click", () => {
+  if (edit?.archive) {
+    mutate({ type: "archive_project", id: edit.archive.id, archived: !edit.archive.archived });
+  }
+});
+byId("entry-project").addEventListener("change", () => fillEntryTags());
+byId("entry-start").addEventListener("input", syncDuration);
+byId("entry-end").addEventListener("input", syncDuration);
+byId("entry-duration").addEventListener("input", () => {
+  const length = parseDuration(byId("entry-duration").value);
+  const start = Date.parse(byId("entry-start").value);
+  if (length !== null && !Number.isNaN(start)) byId("entry-end").value = localValue(new Date(start + length));
+});
 editor.addEventListener("cancel", (event) => { if (busy) event.preventDefault(); });
 editorForm.addEventListener("submit", (event) => {
   event.preventDefault();
   if (busy || !edit) return;
-  const { action, remove, onSaved } = edit;
+  const { action, remove, onSaved, entry } = edit;
+  if (entry) {
+    try {
+      mutate(entryAction());
+    } catch (error) {
+      notice("editor-error", error.message);
+    }
+    return;
+  }
   const name = byId("editor-name").value.trim();
   if (!remove && !name) {
     notice("editor-error", "Введите название.");
     return;
   }
-  mutate(remove ? action : { ...action, name }, { onSaved: () => onSaved?.(name) });
+  const change = remove ? action : { ...action, name };
+  if (!remove && edit.colors) change.color = colorChoice;
+  mutate(change, { onSaved: () => onSaved?.(name) });
 });
 
 restoreConnection();

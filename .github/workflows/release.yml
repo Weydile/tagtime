@@ -65,7 +65,11 @@ jobs:
           $payload = (New-Item -ItemType Directory -Path dist/Tagtime).FullName
           Copy-Item target/release/tagtime-desktop.exe dist/Tagtime/Tagtime.exe
           Copy-Item README.md, LICENSE, assets/fonts/*-OFL.txt dist/Tagtime/
-          Copy-Item supabase/migrations/20261203000000_tagtime.sql dist/Tagtime/tagtime.sql
+          # tagtime.sql sets up a new project; tagtime-update.sql upgrades from the previous release.
+          $migrations = @(Get-ChildItem supabase/migrations -Filter *.sql | Sort-Object Name)
+          ($migrations | ForEach-Object { Get-Content -Raw $_.FullName }) -join "`n" |
+            Set-Content -NoNewline -Encoding utf8 dist/Tagtime/tagtime.sql
+          Copy-Item $migrations[-1].FullName dist/Tagtime/tagtime-update.sql
 
           & $env:TAGTIME_ISCC "/DAppVersion=$version" "/DPayloadDir=$payload" "/O$dist" installer/Tagtime.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -173,7 +177,7 @@ jobs:
           installer="Tagtime-${RELEASE_TAG}-windows-x64-setup.exe"
           sha256sum --check --strict SHA256SUMS.txt
           unzip -t "$archive"
-          for file in README.md LICENSE Inter-OFL.txt JetBrainsMono-OFL.txt tagtime.sql Tagtime.portable; do
+          for file in README.md LICENSE Inter-OFL.txt JetBrainsMono-OFL.txt tagtime.sql tagtime-update.sql Tagtime.portable; do
             unzip -p "$archive" "Tagtime/$file" > /dev/null
           done
           unzip -p "$archive" Tagtime/Tagtime.exe > Tagtime.exe

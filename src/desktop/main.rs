@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod entry;
 mod style;
 mod view;
 mod worker;
@@ -10,8 +11,9 @@ use std::{
 };
 
 use eframe::egui;
+use entry::EntryForm;
 use serde::{Deserialize, Serialize};
-use tagtime::{Action, ApiError};
+use tagtime::{Action, ApiError, Color};
 use uuid::Uuid;
 use worker::{Home, Reply, Request, Worker};
 use zeroize::Zeroizing;
@@ -71,6 +73,7 @@ struct Desktop {
     unavailable: bool,
     notice: Option<Notice>,
     editor: Option<Editor>,
+    archive_open: bool,
 }
 
 struct Notice {
@@ -100,6 +103,7 @@ impl Desktop {
             unavailable: false,
             notice: None,
             editor: None,
+            archive_open: false,
         })
     }
 
@@ -171,16 +175,23 @@ impl Desktop {
         match home {
             Ok(home) => {
                 let data = &home.dashboard;
-                if !data
-                    .projects
-                    .iter()
-                    .any(|project| Some(project.id) == self.project)
-                {
+                let usable = |id: Option<Uuid>| {
+                    data.projects
+                        .iter()
+                        .any(|project| Some(project.id) == id && !project.archived)
+                };
+                if !usable(self.project) {
                     self.project = data
                         .active
                         .as_ref()
                         .map(|entry| entry.project_id)
-                        .or_else(|| data.projects.first().map(|project| project.id));
+                        .filter(|id| usable(Some(*id)))
+                        .or_else(|| {
+                            data.projects
+                                .iter()
+                                .find(|project| !project.archived)
+                                .map(|project| project.id)
+                        });
                 }
                 if !data
                     .tags
@@ -225,68 +236,122 @@ impl eframe::App for Desktop {
     }
 }
 
-enum EditKind {
-    Project,
-    Tag(Uuid),
-}
-
-enum EditorInput {
-    Name {
-        kind: EditKind,
+enum Editor {
+    Project {
         id: Option<Uuid>,
         name: String,
+        color: Color,
+        archived: bool,
+        focus: bool,
     },
+    Tag {
+        project_id: Uuid,
+        id: Option<Uuid>,
+        name: String,
+        color: Option<Color>,
+        focus: bool,
+    },
+    Entry(EntryForm),
     Delete {
+        title: &'static str,
         name: String,
         action: Action,
     },
 }
 
-struct Editor {
-    title: &'static str,
-    input: EditorInput,
-    focus_name: bool,
-}
-
 impl Editor {
-    fn rename(kind: EditKind, name: String, id: Option<Uuid>) -> Self {
-        let title = match (&kind, id) {
-            (EditKind::Project, None) => "Новый проект",
-            (EditKind::Project, Some(_)) => "Переименовать проект",
-            (EditKind::Tag(_), None) => "Новый тег",
-            (EditKind::Tag(_), Some(_)) => "Переименовать тег",
-        };
-        Self {
-            title,
-            input: EditorInput::Name { kind, id, name },
-            focus_name: true,
+    fn project(project: Option<&tagtime::Project>, color: Color) -> Self {
+        Self::Project {
+            id: project.map(|project| project.id),
+            name: project.map_or_else(String::new, |project| project.name.clone()),
+            color: project.map_or(color, |project| project.color),
+            archived: project.is_some_and(|project| project.archived),
+            focus: true,
+        }
+    }
+
+    fn tag(project_id: Uuid, tag: Option<&tagtime::Tag>) -> Self {
+        Self::Tag {
+            project_id,
+            id: tag.map(|tag| tag.id),
+            name: tag.map_or_else(String::new, |tag| tag.name.clone()),
+            color: tag.and_then(|tag| tag.color),
+            focus: true,
         }
     }
 
     fn delete(title: &'static str, name: String, action: Action) -> Self {
-        Self {
+        Self::Delete {
             title,
-            input: EditorInput::Delete { name, action },
-            focus_name: false,
+            name,
+            action,
         }
     }
 
-    fn action(&self) -> Action {
-        match &self.input {
-            EditorInput::Delete { action, .. } => action.clone(),
-            EditorInput::Name { kind, id, name } => {
-                let name = name.trim().to_owned();
-                match (kind, id) {
-                    (EditKind::Project, None) => Action::AddProject { name },
-                    (EditKind::Project, Some(id)) => Action::RenameProject { id: *id, name },
-                    (EditKind::Tag(project_id), None) => Action::AddTag {
-                        project_id: *project_id,
-                        name,
-                    },
-                    (EditKind::Tag(_), Some(id)) => Action::RenameTag { id: *id, name },
-                }
-            }
+    fn title(&self) -> &'static str {
+        match self {
+            Self::Project { id: None, .. } => "Новый проект",
+            Self::Project { .. } => "Проект",
+            Self::Tag { id: None, .. } => "Новый тег",
+            Self::Tag { .. } => "Тег",
+            Self::Entry(_) => "Запись",
+            Self::Delete { title, .. } => title,
         }
+    }
+
+    fn action(&self) -> Result<Action, &'static str> {
+        let name = |name: &str| {
+            let name = name.trim();
+            if name.is_empty() {
+                Err("Введите название.")
+            } else {
+                Ok(name.to_owned())
+            }
+        };
+        Ok(match self {
+            Self::Delete { action, .. } => action.clone(),
+            Self::Entry(form) => form.action(chrono::Local::now())?,
+            Self::Project {
+                id: None,
+                name: text,
+                color,
+                ..
+            } => Action::AddProject {
+                name: name(text)?,
+                color: *color,
+            },
+            Self::Project {
+                id: Some(id),
+                name: text,
+                color,
+                ..
+            } => Action::UpdateProject {
+                id: *id,
+                name: name(text)?,
+                color: *color,
+            },
+            Self::Tag {
+                project_id,
+                id: None,
+                name: text,
+                color,
+                ..
+            } => Action::AddTag {
+                project_id: *project_id,
+                name: name(text)?,
+                color: *color,
+            },
+            Self::Tag {
+                id: Some(id),
+                name: text,
+                color,
+                ..
+            } => Action::UpdateTag {
+                id: *id,
+                name: name(text)?,
+                color: *color,
+            },
+        })
     }
 }
 

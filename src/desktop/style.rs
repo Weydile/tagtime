@@ -2,8 +2,10 @@ use eframe::egui::{
     self, Align2, Color32, FontData, FontFamily, FontId, Pos2, Response, RichText, Shape, Stroke,
     Theme, WidgetInfo, WidgetType, vec2,
 };
+use tagtime::Color;
 
 pub struct Palette {
+    pub dark: bool,
     pub canvas: Color32,
     pub sidebar: Color32,
     pub panel: Color32,
@@ -23,6 +25,7 @@ impl Palette {
         let rgb = Color32::from_rgb;
         match theme {
             Theme::Light => Self {
+                dark: false,
                 canvas: rgb(244, 245, 247),
                 sidebar: rgb(250, 250, 251),
                 panel: Color32::WHITE,
@@ -37,6 +40,7 @@ impl Palette {
                 danger: rgb(167, 44, 55),
             },
             Theme::Dark => Self {
+                dark: true,
                 canvas: rgb(17, 19, 22),
                 sidebar: rgb(21, 24, 27),
                 panel: rgb(24, 27, 31),
@@ -51,6 +55,23 @@ impl Palette {
                 danger: rgb(255, 153, 159),
             },
         }
+    }
+
+    /// Project and tag colours, lightened in the dark theme so they stay readable.
+    pub fn swatch(&self, color: Color) -> Color32 {
+        let hex =
+            |value: u32| Color32::from_rgb((value >> 16) as u8, (value >> 8) as u8, value as u8);
+        let (light, dark) = match color {
+            Color::Blue => (0x2F6FEB, 0x6E9BFF),
+            Color::Green => (0x0E9F6E, 0x3DD39C),
+            Color::Amber => (0xD97706, 0xF5A524),
+            Color::Pink => (0xDB2777, 0xF472B6),
+            Color::Violet => (0x7C3AED, 0xA78BFA),
+            Color::Teal => (0x0891B2, 0x38C6E0),
+            Color::Red => (0xDC2626, 0xF87171),
+            Color::Gray => (0x6B7280, 0x9CA3AF),
+        };
+        hex(if self.dark { dark } else { light })
     }
 
     pub fn card(&self) -> egui::Frame {
@@ -75,6 +96,24 @@ impl Palette {
     pub fn danger_button<'a>(&self, text: &'a str) -> egui::Button<'a> {
         self.filled(text, Color32::from_rgb(167, 44, 55), Color32::WHITE)
     }
+
+    pub fn secondary<'a>(&self, text: &'a str) -> egui::Button<'a> {
+        egui::Button::new(RichText::new(text).size(13.0).color(self.text))
+            .fill(self.panel)
+            .stroke(Stroke::new(1.0_f32, self.line))
+            .corner_radius(8)
+    }
+
+    /// A frameless text button, for secondary dialog actions such as "Удалить".
+    pub fn text_button<'a>(&self, text: &'a str, color: Color32) -> egui::Button<'a> {
+        egui::Button::new(RichText::new(text).size(13.0).color(color))
+            .frame(false)
+            .corner_radius(8)
+    }
+}
+
+pub fn dot(ui: &egui::Ui, center: Pos2, color: Color32) {
+    ui.painter().circle_filled(center, 4.0, color);
 }
 
 pub fn semibold_family() -> FontFamily {
@@ -111,6 +150,18 @@ pub fn icon_button_revealed(
     enabled: bool,
     revealed: bool,
 ) -> Response {
+    icon_button_colored(ui, palette, icon, label, enabled, revealed, palette.muted)
+}
+
+pub fn icon_button_colored(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    icon: Icon,
+    label: &str,
+    enabled: bool,
+    revealed: bool,
+    color: Color32,
+) -> Response {
     let response = ui.add_enabled(
         enabled,
         egui::Button::new("")
@@ -127,7 +178,7 @@ pub fn icon_button_revealed(
             ui.painter(),
             response.rect.center(),
             if response.enabled() {
-                palette.muted
+                color
             } else {
                 palette.dim.gamma_multiply(0.45)
             },
@@ -185,6 +236,8 @@ pub enum Icon {
     Next,
     Play,
     Stop,
+    Archive,
+    Restore,
 }
 
 impl Icon {
@@ -255,6 +308,32 @@ impl Icon {
                     color,
                     Stroke::NONE,
                 ));
+            }
+            Self::Archive => {
+                line(&[
+                    (-6.0, -5.0),
+                    (6.0, -5.0),
+                    (6.0, -1.8),
+                    (-6.0, -1.8),
+                    (-6.0, -5.0),
+                ]);
+                line(&[(-5.0, -1.8), (-5.0, 5.5), (5.0, 5.5), (5.0, -1.8)]);
+                line(&[(-1.8, 1.4), (1.8, 1.4)]);
+            }
+            Self::Restore => {
+                line(&[
+                    (-4.8, -3.9),
+                    (-2.2, -5.8),
+                    (1.5, -5.9),
+                    (4.7, -3.9),
+                    (6.0, -0.4),
+                    (5.2, 3.0),
+                    (2.3, 5.5),
+                    (-1.1, 6.0),
+                    (-4.3, 4.2),
+                    (-5.8, 1.2),
+                ]);
+                line(&[(-1.6, -2.6), (-5.4, -2.6), (-5.4, -6.1)]);
             }
             Self::Stop => {
                 painter.rect_filled(

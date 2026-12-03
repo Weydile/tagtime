@@ -99,6 +99,10 @@
           </div>
           <p id="projects-empty" class="empty">Добавьте первый проект, чтобы запустить таймер.</p>
           <ul id="projects-list" class="projects-list" hidden></ul>
+          <details id="archive" class="archive" hidden>
+            <summary id="archive-summary">Архив</summary>
+            <ul id="archive-list" class="archive-list"></ul>
+          </details>
         </section>
       </div>
     </section>
@@ -111,8 +115,36 @@
       <label id="editor-field">Название
         <input id="editor-name" name="name" maxlength="120" required>
       </label>
+      <fieldset id="editor-colors" class="colors" hidden>
+        <legend>Цвет</legend>
+        <div id="color-options" class="color-options"></div>
+        <p id="color-hint" class="hint"></p>
+      </fieldset>
+      <div id="entry-fields" class="entry-fields" hidden>
+        <label>Проект
+          <select id="entry-project"></select>
+        </label>
+        <label>Тег
+          <select id="entry-tag"></select>
+        </label>
+        <label>Начало
+          <input id="entry-start" type="datetime-local" step="1">
+        </label>
+        <label>Конец
+          <input id="entry-end" type="datetime-local" step="1">
+        </label>
+        <label class="wide">Длительность
+          <span class="duration-field">
+            <input id="entry-duration" placeholder="Ч:ММ:СС" inputmode="numeric" maxlength="16" spellcheck="false">
+            <span class="hint">сдвигает конец</span>
+          </span>
+        </label>
+      </div>
       <p id="editor-error" class="notice" role="status" hidden></p>
       <div class="dialog-actions">
+        <button id="archive-editor" class="button light" type="button" hidden></button>
+        <button id="delete-editor" class="button plain danger-text" type="button" hidden>Удалить</button>
+        <span class="spacer"></span>
         <button id="cancel-editor" class="button light" type="button">Отмена</button>
         <button id="save-editor" class="button primary" type="submit">Сохранить</button>
       </div>

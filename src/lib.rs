@@ -8,7 +8,7 @@ use axum::{
 };
 use reqwest::{Client, Method, StatusCode, Url};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::json;
+use serde_json::{Value, json};
 use supabase::{Supabase, Tokens};
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -41,10 +41,64 @@ pub enum AuthMode {
     Signup,
 }
 
+/// Colours shared by projects and tags. The names match the database check constraint.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Color {
+    #[default]
+    Blue,
+    Green,
+    Amber,
+    Pink,
+    Violet,
+    Teal,
+    Red,
+    Gray,
+}
+
+impl Color {
+    pub const ALL: [Self; 8] = [
+        Self::Blue,
+        Self::Green,
+        Self::Amber,
+        Self::Pink,
+        Self::Violet,
+        Self::Teal,
+        Self::Red,
+        Self::Gray,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Blue => "Синий",
+            Self::Green => "Зелёный",
+            Self::Amber => "Янтарный",
+            Self::Pink => "Розовый",
+            Self::Violet => "Фиолетовый",
+            Self::Teal => "Бирюзовый",
+            Self::Red => "Красный",
+            Self::Gray => "Серый",
+        }
+    }
+
+    /// Picks the first colour no project uses yet, cycling once all are taken.
+    pub fn suggest(projects: &[Project]) -> Self {
+        let active = projects.iter().filter(|project| !project.archived);
+        Self::ALL
+            .into_iter()
+            .find(|color| !active.clone().any(|project| project.color == *color))
+            .unwrap_or(Self::ALL[active.count() % Self::ALL.len()])
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Project {
     pub id: Uuid,
     pub name: String,
+    #[serde(default)]
+    pub color: Color,
+    #[serde(default)]
+    pub archived: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -52,6 +106,28 @@ pub struct Tag {
     pub id: Uuid,
     pub project_id: Uuid,
     pub name: String,
+    /// `None` means the tag uses its project's colour.
+    #[serde(default)]
+    pub color: Option<Color>,
+}
+
+impl Dashboard {
+    pub fn project(&self, id: Uuid) -> Option<&Project> {
+        self.projects.iter().find(|project| project.id == id)
+    }
+
+    pub fn tag(&self, id: Option<Uuid>) -> Option<&Tag> {
+        let id = id?;
+        self.tags.iter().find(|tag| tag.id == id)
+    }
+
+    /// The colour of a project and tag pair: the tag's own colour or else the project's.
+    pub fn color_of(&self, project_id: Uuid, tag_id: Option<Uuid>) -> Color {
+        self.tag(tag_id)
+            .and_then(|tag| tag.color)
+            .or_else(|| self.project(project_id).map(|project| project.color))
+            .unwrap_or_default()
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -79,10 +155,17 @@ pub struct Dashboard {
 pub enum Action {
     AddProject {
         name: String,
+        #[serde(default)]
+        color: Color,
     },
-    RenameProject {
+    UpdateProject {
         id: Uuid,
         name: String,
+        color: Color,
+    },
+    ArchiveProject {
+        id: Uuid,
+        archived: bool,
     },
     DeleteProject {
         id: Uuid,
@@ -90,21 +173,36 @@ pub enum Action {
     AddTag {
         project_id: Uuid,
         name: String,
+        #[serde(default)]
+        color: Option<Color>,
     },
-    RenameTag {
+    UpdateTag {
         id: Uuid,
         name: String,
+        #[serde(default)]
+        color: Option<Color>,
     },
     DeleteTag {
         id: Uuid,
     },
+    /// Starts a timer. `replace` names a running entry to stop first, which lets
+    /// a finished entry be continued while another timer runs.
     Start {
         id: Uuid,
         project_id: Uuid,
         tag_id: Option<Uuid>,
+        #[serde(default)]
+        replace: Option<Uuid>,
     },
     Stop {
         id: Uuid,
+    },
+    UpdateEntry {
+        id: Uuid,
+        project_id: Uuid,
+        tag_id: Option<Uuid>,
+        started_at: String,
+        stopped_at: String,
     },
     DeleteEntry {
         id: Uuid,
@@ -215,8 +313,8 @@ impl Session {
             ("limit", &limit),
         ];
         let (projects, tags, active, mut history) = tokio::try_join!(
-            read_all::<Project>(db, &token, "projects", "id,name"),
-            read_all::<Tag>(db, &token, "tags", "id,project_id,name"),
+            read_all::<Project>(db, &token, "projects", "id,name,color,archived"),
+            read_all::<Tag>(db, &token, "tags", "id,project_id,name,color"),
             db.select::<Vec<Entry>>(&token, "entries", &active_query),
             db.select::<Vec<Entry>>(&token, "entries", &history_query),
         )?;
@@ -239,54 +337,94 @@ impl Session {
 
     pub async fn apply(&self, action: Action) -> Result<(), ApiError> {
         let token = self.access_token().await?;
+        if let Action::Start {
+            replace: Some(running),
+            ..
+        } = &action
+        {
+            self.send(&token, Action::Stop { id: *running }).await?;
+        }
+        self.send(&token, action).await
+    }
+
+    async fn send(&self, token: &str, action: Action) -> Result<(), ApiError> {
         let (method, resource, id, body) = match action {
-            Action::AddProject { name } => (
+            Action::AddProject { name, color } => (
                 Method::POST,
                 "projects",
                 None,
-                Some(json!({ "name": name_field(&name)? })),
+                json!({ "name": name_field(&name)?, "color": color }),
             ),
-            Action::RenameProject { id, name } => (
+            Action::UpdateProject { id, name, color } => (
                 Method::PATCH,
                 "projects",
                 Some(id),
-                Some(json!({ "name": name_field(&name)? })),
+                json!({ "name": name_field(&name)?, "color": color }),
             ),
-            Action::DeleteProject { id } => (Method::DELETE, "projects", Some(id), None),
-            Action::AddTag { project_id, name } => (
+            Action::ArchiveProject { id, archived } => (
+                Method::PATCH,
+                "projects",
+                Some(id),
+                json!({ "archived": archived }),
+            ),
+            Action::DeleteProject { id } => (Method::DELETE, "projects", Some(id), Value::Null),
+            Action::AddTag {
+                project_id,
+                name,
+                color,
+            } => (
                 Method::POST,
                 "tags",
                 None,
-                Some(json!({ "project_id": project_id, "name": name_field(&name)? })),
+                json!({ "project_id": project_id, "name": name_field(&name)?, "color": color }),
             ),
-            Action::RenameTag { id, name } => (
+            Action::UpdateTag { id, name, color } => (
                 Method::PATCH,
                 "tags",
                 Some(id),
-                Some(json!({ "name": name_field(&name)? })),
+                json!({ "name": name_field(&name)?, "color": color }),
             ),
-            Action::DeleteTag { id } => (Method::DELETE, "tags", Some(id), None),
+            Action::DeleteTag { id } => (Method::DELETE, "tags", Some(id), Value::Null),
             Action::Start {
                 id,
                 project_id,
                 tag_id,
+                ..
             } => (
                 Method::POST,
                 "entries",
                 None,
-                Some(json!({ "id": id, "project_id": project_id, "tag_id": tag_id })),
+                json!({ "id": id, "project_id": project_id, "tag_id": tag_id }),
             ),
             Action::Stop { id } => (
                 Method::POST,
                 "rpc/stop_timer",
                 None,
-                Some(json!({ "entry_id": id })),
+                json!({ "entry_id": id }),
+            ),
+            Action::UpdateEntry {
+                id,
+                project_id,
+                tag_id,
+                started_at,
+                stopped_at,
+            } => (
+                Method::POST,
+                "rpc/update_entry",
+                None,
+                json!({
+                    "entry_id": id,
+                    "new_project_id": project_id,
+                    "new_tag_id": tag_id,
+                    "new_started_at": timestamp_field(&started_at)?,
+                    "new_stopped_at": timestamp_field(&stopped_at)?,
+                }),
             ),
             Action::DeleteEntry { id } => (
                 Method::POST,
                 "rpc/delete_entry",
                 None,
-                Some(json!({ "entry_id": id })),
+                json!({ "entry_id": id }),
             ),
         };
         let filter = id.map(|id| format!("eq.{id}"));
@@ -294,13 +432,12 @@ impl Session {
         self.db
             .mutate(
                 method,
-                &token,
+                token,
                 resource,
                 query.as_ref().map_or(&[], |query| &query[..]),
-                body,
+                (!body.is_null()).then_some(body),
             )
-            .await?;
-        Ok(())
+            .await
     }
 }
 
@@ -330,6 +467,22 @@ async fn read_all<T: DeserializeOwned>(
         }
         rows.extend(page);
     }
+}
+
+/// Accepts an RFC 3339 timestamp such as `2026-12-03T11:05:00+04:00`.
+/// PostgreSQL parses the value; this check keeps arbitrary text out of the request.
+fn timestamp_field(value: &str) -> Result<&str, ApiError> {
+    let value = value.trim();
+    let valid = (20..=40).contains(&value.len())
+        && value.as_bytes()[4] == b'-'
+        && value.as_bytes()[10] == b'T'
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'-' | b':' | b'.' | b'+' | b'T' | b'Z'));
+    if !valid {
+        return Err(ApiError::bad("Проверьте дату и время записи."));
+    }
+    Ok(value)
 }
 
 fn name_field(name: &str) -> Result<&str, ApiError> {
@@ -380,5 +533,94 @@ impl std::error::Error for ApiError {}
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         (self.status, Json(json!({ "error": self.message }))).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(color: Color, archived: bool) -> Project {
+        Project {
+            id: Uuid::new_v4(),
+            name: "Проект".to_owned(),
+            color,
+            archived,
+        }
+    }
+
+    #[test]
+    fn colors_use_database_names() {
+        let names: Vec<_> = Color::ALL
+            .iter()
+            .map(|color| serde_json::to_value(color).unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "blue", "green", "amber", "pink", "violet", "teal", "red", "gray"
+            ]
+        );
+    }
+
+    #[test]
+    fn suggests_a_colour_no_active_project_uses() {
+        assert_eq!(Color::suggest(&[]), Color::Blue);
+        let projects = [project(Color::Blue, false), project(Color::Green, true)];
+        assert_eq!(Color::suggest(&projects), Color::Green);
+        let all: Vec<_> = Color::ALL.map(|color| project(color, false)).into();
+        assert_eq!(Color::suggest(&all), Color::Blue);
+    }
+
+    #[test]
+    fn tags_without_colour_inherit_the_project_colour() {
+        let owner = project(Color::Violet, false);
+        let tag = |color| Tag {
+            id: Uuid::new_v4(),
+            project_id: owner.id,
+            name: "тег".to_owned(),
+            color,
+        };
+        let (plain, red) = (tag(None), tag(Some(Color::Red)));
+        let data = Dashboard {
+            email: String::new(),
+            projects: vec![owner.clone()],
+            tags: vec![plain.clone(), red.clone()],
+            active: None,
+            history: Vec::new(),
+            has_more: false,
+            now_ms: 0,
+        };
+        assert_eq!(data.color_of(owner.id, None), Color::Violet);
+        assert_eq!(data.color_of(owner.id, Some(plain.id)), Color::Violet);
+        assert_eq!(data.color_of(owner.id, Some(red.id)), Color::Red);
+    }
+
+    #[test]
+    fn older_clients_and_rows_still_deserialize() {
+        let project: Project =
+            serde_json::from_str(r#"{"id":"00000000-0000-0000-0000-000000000001","name":"A"}"#)
+                .unwrap();
+        assert_eq!((project.color, project.archived), (Color::Blue, false));
+        let action: Action = serde_json::from_str(
+            r#"{"type":"start","id":"00000000-0000-0000-0000-000000000001",
+                "project_id":"00000000-0000-0000-0000-000000000002","tag_id":null}"#,
+        )
+        .unwrap();
+        assert!(matches!(action, Action::Start { replace: None, .. }));
+    }
+
+    #[test]
+    fn accepts_only_rfc3339_timestamps() {
+        assert!(timestamp_field("2026-12-03T11:05:00+04:00").is_ok());
+        assert!(timestamp_field("2026-12-03T07:05:00.123Z").is_ok());
+        for value in [
+            "",
+            "now()",
+            "2026-12-03 11:05",
+            "2026-12-03T11:05:00'; drop",
+        ] {
+            assert!(timestamp_field(value).is_err(), "{value}");
+        }
     }
 }
