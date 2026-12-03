@@ -77,7 +77,7 @@ impl Palette {
     }
 }
 
-fn semibold_family() -> FontFamily {
+pub fn semibold_family() -> FontFamily {
     FontFamily::Name("Inter Semibold".into())
 }
 
@@ -176,8 +176,9 @@ pub fn timer_button(
 pub enum Icon {
     Add,
     Edit,
-    Trash,
-    Tag,
+    Close,
+    Hash,
+    ChevronDown,
     Leave,
     Refresh,
     Previous,
@@ -212,25 +213,17 @@ impl Icon {
                 ]);
                 line(&[(1.2, -4.0), (4.0, -1.2)]);
             }
-            Self::Trash => {
-                line(&[(-6.0, -3.4), (6.0, -3.4)]);
-                line(&[(-2.8, -3.4), (-2.0, -5.8), (2.0, -5.8), (2.8, -3.4)]);
-                line(&[(-4.5, -3.2), (-4.0, 5.5), (4.0, 5.5), (4.5, -3.2)]);
-                for x in [-1.5, 1.5] {
-                    line(&[(x, -0.6), (x, 3.0)]);
-                }
+            Self::Close => {
+                line(&[(-4.5, -4.5), (4.5, 4.5)]);
+                line(&[(4.5, -4.5), (-4.5, 4.5)]);
             }
-            Self::Tag => {
-                line(&[
-                    (-5.5, -5.4),
-                    (0.8, -5.4),
-                    (6.0, 0.0),
-                    (0.0, 6.0),
-                    (-5.5, 0.5),
-                    (-5.5, -5.4),
-                ]);
-                painter.circle_filled(point((-2.9, -2.8)), 1.0, color);
+            Self::Hash => {
+                line(&[(-4.4, -1.6), (4.4, -1.6)]);
+                line(&[(-4.4, 1.9), (4.4, 1.9)]);
+                line(&[(-0.6, -4.4), (-1.8, 4.4)]);
+                line(&[(2.9, -4.4), (1.7, 4.4)]);
             }
+            Self::ChevronDown => line(&[(-3.6, -1.6), (0.0, 1.9), (3.6, -1.6)]),
             Self::Leave => {
                 line(&[(-0.8, -5.6), (-5.7, -5.6), (-5.7, 5.6), (-0.8, 5.6)]);
                 line(&[(-2.1, 0.0), (6.0, 0.0)]);
@@ -266,7 +259,7 @@ impl Icon {
             Self::Stop => {
                 painter.rect_filled(
                     egui::Rect::from_center_size(center, vec2(9.0, 9.0)),
-                    1,
+                    2,
                     color,
                 );
             }

@@ -1,4 +1,4 @@
-use chrono::{DateTime, Local, NaiveDate};
+use chrono::{DateTime, Datelike, Local, NaiveDate};
 use eframe::egui::{self, Align, Layout, RichText, Stroke, vec2};
 use tagtime::{Action, AuthMode, AuthRequest, Dashboard, Entry};
 use uuid::Uuid;
@@ -75,7 +75,7 @@ impl Desktop {
                         .inner_margin(12)
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
-                            ui.label(semibold("Supabase", 11.5).color(palette.muted));
+                            ui.label(semibold("SUPABASE", 11.0).color(palette.muted));
                             field(
                                 ui,
                                 "URL проекта",
@@ -102,9 +102,28 @@ impl Desktop {
                     {
                         mode = Some(AuthMode::Login);
                     }
+                    ui.add_space(4.0);
                     ui.vertical_centered(|ui| {
+                        let mut job = egui::text::LayoutJob::default();
+                        job.append(
+                            "Нет аккаунта?",
+                            0.0,
+                            egui::TextFormat::simple(
+                                egui::FontId::proportional(13.0),
+                                palette.muted,
+                            ),
+                        );
+                        job.append(
+                            "Зарегистрироваться",
+                            5.0,
+                            egui::TextFormat::simple(
+                                egui::FontId::new(13.0, crate::style::semibold_family()),
+                                palette.text,
+                            ),
+                        );
                         if ui
-                            .add(egui::Button::new("Зарегистрироваться").frame(false))
+                            .add(egui::Button::new(job).frame(false))
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .clicked()
                         {
                             mode = Some(AuthMode::Signup);
@@ -237,7 +256,7 @@ impl Desktop {
                                             Some(project.id),
                                         ));
                                     }
-                                    if icon_button(ui, palette, Icon::Trash, "Удалить проект", true)
+                                    if icon_button(ui, palette, Icon::Close, "Удалить проект", true)
                                         .clicked()
                                     {
                                         editor = Some(Editor::delete(
@@ -250,7 +269,7 @@ impl Desktop {
                             });
                         });
                     if selected {
-                        ui.indent(project.id, |ui| {
+                        tag_list(ui, palette, |ui| {
                             for tag in home
                                 .dashboard
                                 .tags
@@ -260,39 +279,37 @@ impl Desktop {
                                 let selected = tag_id == Some(tag.id);
                                 let row = egui::Rect::from_min_size(
                                     ui.cursor().min,
-                                    vec2(ui.available_width(), 28.0),
+                                    vec2(ui.available_width(), 26.0),
                                 );
-                                let actions = selected || ui.rect_contains_pointer(row);
+                                let hovered = ui.rect_contains_pointer(row);
                                 egui::Frame::new()
                                     .corner_radius(6)
-                                    .fill(if selected {
+                                    .fill(if selected || hovered {
                                         palette.hover
                                     } else {
                                         egui::Color32::TRANSPARENT
                                     })
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 2.0;
                                             let (slot, _) = ui.allocate_exact_size(
-                                                vec2(18.0, 20.0),
+                                                vec2(20.0, 24.0),
                                                 egui::Sense::hover(),
                                             );
-                                            Icon::Tag.paint(
+                                            Icon::Hash.paint(
                                                 ui.painter(),
                                                 slot.center(),
                                                 palette.dim,
                                             );
-                                            let width = (ui.available_width()
-                                                - if actions { 55.0 } else { 2.0 })
-                                            .max(1.0);
-                                            let label =
-                                                RichText::new(&tag.name).color(if selected {
-                                                    palette.text
-                                                } else {
-                                                    palette.muted
-                                                });
+                                            let width = (ui.available_width() - 52.0).max(1.0);
+                                            let label = if selected {
+                                                semibold(&tag.name, 13.0).color(palette.text)
+                                            } else {
+                                                RichText::new(&tag.name).color(palette.muted)
+                                            };
                                             if line_label(
                                                 ui,
-                                                vec2(width, 25.0),
+                                                vec2(width, 24.0),
                                                 label,
                                                 egui::Sense::click(),
                                             )
@@ -301,48 +318,42 @@ impl Desktop {
                                             {
                                                 tag_id = if selected { None } else { Some(tag.id) };
                                             }
-                                            if actions {
-                                                if icon_button(
-                                                    ui,
-                                                    palette,
-                                                    Icon::Edit,
-                                                    "Переименовать тег",
-                                                    true,
-                                                )
-                                                .clicked()
-                                                {
-                                                    editor = Some(Editor::rename(
-                                                        EditKind::Tag(project.id),
-                                                        tag.name.clone(),
-                                                        Some(tag.id),
-                                                    ));
-                                                }
-                                                if icon_button(
-                                                    ui,
-                                                    palette,
-                                                    Icon::Trash,
-                                                    "Удалить тег",
-                                                    true,
-                                                )
-                                                .clicked()
-                                                {
-                                                    editor = Some(Editor::delete(
-                                                        "Удалить тег?",
-                                                        tag.name.clone(),
-                                                        Action::DeleteTag { id: tag.id },
-                                                    ));
-                                                }
+                                            if icon_button_revealed(
+                                                ui,
+                                                palette,
+                                                Icon::Edit,
+                                                "Переименовать тег",
+                                                true,
+                                                hovered,
+                                            )
+                                            .clicked()
+                                            {
+                                                editor = Some(Editor::rename(
+                                                    EditKind::Tag(project.id),
+                                                    tag.name.clone(),
+                                                    Some(tag.id),
+                                                ));
+                                            }
+                                            if icon_button_revealed(
+                                                ui,
+                                                palette,
+                                                Icon::Close,
+                                                "Удалить тег",
+                                                true,
+                                                hovered,
+                                            )
+                                            .clicked()
+                                            {
+                                                editor = Some(Editor::delete(
+                                                    "Удалить тег?",
+                                                    tag.name.clone(),
+                                                    Action::DeleteTag { id: tag.id },
+                                                ));
                                             }
                                         });
                                     });
                             }
-                            if ui
-                                .add(
-                                    egui::Button::new(RichText::new("+ Тег").color(palette.muted))
-                                        .frame(false),
-                                )
-                                .clicked()
-                            {
+                            if add_tag_button(ui, palette).clicked() {
                                 editor = Some(Editor::rename(
                                     EditKind::Tag(project.id),
                                     String::new(),
@@ -387,15 +398,22 @@ impl Desktop {
                                     ui.allocate_exact_size(vec2(7.0, 7.0), egui::Sense::hover());
                                 ui.painter()
                                     .circle_filled(dot.center(), 3.5, palette.accent);
-                                let mut caption = entry_name(data, entry);
+                                let (project, tag) = entry_names(data, entry);
+                                let mut job = name_job(palette, project, tag, 12.5);
                                 if let Some(start) = started {
-                                    caption.push_str(&format!("  ·  с {}", start.format("%H:%M")));
+                                    job.append(
+                                        &format!("· с {}", start.format("%H:%M")),
+                                        6.0,
+                                        egui::TextFormat::simple(
+                                            egui::FontId::proportional(12.5),
+                                            palette.dim,
+                                        ),
+                                    );
                                 }
-                                ui.add(
-                                    egui::Label::new(RichText::new(&caption).size(12.5).weak())
-                                        .truncate(),
-                                )
-                                .on_hover_text(caption);
+                                job.wrap.max_rows = 1;
+                                job.wrap.break_anywhere = true;
+                                ui.add(egui::Label::new(job).truncate())
+                                    .on_hover_text(entry_name(data, entry));
                             });
                             ui.label(RichText::new(clock(elapsed, true)).monospace().size(47.0));
                         },
@@ -438,6 +456,7 @@ impl Desktop {
                                 )
                                 .width(project_width)
                                 .truncate()
+                                .icon(chevron(palette.muted))
                                 .show_ui(ui, |ui| {
                                     for project in projects {
                                         ui.selectable_value(
@@ -467,6 +486,7 @@ impl Desktop {
                                 .selected_text(tag.map_or("Без тега", |tag| tag.name.as_str()))
                                 .width(tag_width)
                                 .truncate()
+                                .icon(chevron(palette.muted))
                                 .show_ui(ui, |ui| {
                                     ui.selectable_value(&mut self.tag, None, "Без тега");
                                     for tag in tags.iter().filter(belongs) {
@@ -628,21 +648,30 @@ impl Desktop {
                                 && ui.input(|input| input.key_pressed(egui::Key::Enter));
                         }
                         EditorInput::Delete { name, .. } => {
-                            ui.weak(name.as_str());
-                            ui.weak("Это действие нельзя отменить.");
+                            ui.label(
+                                RichText::new(format!("{name}. Это действие нельзя отменить."))
+                                    .color(palette.muted),
+                            );
                         }
                     }
                     if let Some(notice) = notice {
                         ui.colored_label(palette.danger, &notice.message);
                     }
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().button_padding = vec2(14.0, 7.0);
                         let button = match editor.input {
                             EditorInput::Name { .. } => palette.primary("Сохранить"),
                             EditorInput::Delete { .. } => palette.danger_button("Удалить"),
                         };
-                        submit |= ui.add(button).clicked();
-                        cancel = ui.button("Отмена").clicked();
+                        submit |= ui.add(button.min_size(vec2(0.0, 32.0))).clicked();
+                        cancel = ui
+                            .add(
+                                egui::Button::new("Отмена")
+                                    .corner_radius(8)
+                                    .min_size(vec2(0.0, 32.0)),
+                            )
+                            .clicked();
                     });
                 });
                 if self.pending {
@@ -658,6 +687,12 @@ impl Desktop {
             self.send(Request::Change { action, page });
         }
     }
+}
+
+fn chevron(
+    color: egui::Color32,
+) -> impl FnOnce(&egui::Ui, egui::Rect, &egui::style::WidgetVisuals, bool) + 'static {
+    move |ui, rect, _, _| Icon::ChevronDown.paint(ui.painter(), rect.center(), color)
 }
 
 fn line_label(
@@ -703,7 +738,9 @@ fn field(
     ui.add(
         egui::TextEdit::singleline(value)
             .desired_width(f32::INFINITY)
-            .min_size(vec2(1.0, 30.0))
+            .min_size(vec2(1.0, 32.0))
+            .margin(egui::Margin::symmetric(10, 4))
+            .vertical_align(Align::Center)
             .password(password)
             .hint_text(placeholder),
     )
@@ -757,12 +794,100 @@ fn short_duration(seconds: u64) -> String {
 }
 
 fn day_label(day: Option<NaiveDate>, today: NaiveDate) -> String {
-    match day {
-        Some(day) if day == today => "Сегодня".to_owned(),
-        Some(day) if today.pred_opt() == Some(day) => format!("Вчера, {}", day.format("%d.%m")),
-        Some(day) => day.format("%d.%m.%Y").to_string(),
-        None => "Дата неизвестна".to_owned(),
+    const MONTHS: [&str; 12] = [
+        "января",
+        "февраля",
+        "марта",
+        "апреля",
+        "мая",
+        "июня",
+        "июля",
+        "августа",
+        "сентября",
+        "октября",
+        "ноября",
+        "декабря",
+    ];
+    let Some(day) = day else {
+        return "Дата неизвестна".to_owned();
+    };
+    let date = format!("{} {}", day.day(), MONTHS[day.month0() as usize]);
+    if day == today {
+        "Сегодня".to_owned()
+    } else if today.pred_opt() == Some(day) {
+        format!("Вчера, {date}")
+    } else if day.year() == today.year() {
+        date
+    } else {
+        format!("{date} {}", day.year())
     }
+}
+
+fn name_job(
+    palette: &Palette,
+    project: &str,
+    tag: Option<&str>,
+    size: f32,
+) -> egui::text::LayoutJob {
+    let font = egui::FontId::proportional(size);
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        project,
+        0.0,
+        egui::TextFormat::simple(font.clone(), palette.text),
+    );
+    if let Some(tag) = tag {
+        job.append(
+            "/",
+            6.0,
+            egui::TextFormat::simple(font.clone(), palette.dim),
+        );
+        job.append(tag, 6.0, egui::TextFormat::simple(font, palette.muted));
+    }
+    job
+}
+
+fn tag_list(ui: &mut egui::Ui, palette: &Palette, add: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.add_space(9.0);
+        let x = ui.cursor().min.x;
+        ui.add_space(4.0);
+        let list = ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            add(ui);
+        });
+        let rect = list.response.rect;
+        ui.painter().vline(
+            x,
+            rect.top()..=rect.bottom(),
+            Stroke::new(1.0_f32, palette.line),
+        );
+    });
+    ui.add_space(3.0);
+}
+
+fn add_tag_button(ui: &mut egui::Ui, palette: &Palette) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), 24.0), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), "Добавить тег")
+    });
+    if ui.is_rect_visible(rect) {
+        let active = response.hovered() || response.has_focus();
+        let color = if active { palette.muted } else { palette.dim };
+        if active {
+            ui.painter().rect_filled(rect, 6, palette.hover);
+        }
+        Icon::Add.paint(ui.painter(), rect.left_center() + vec2(10.0, 0.0), color);
+        ui.painter().text(
+            rect.left_center() + vec2(22.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            "Тег",
+            egui::FontId::proportional(13.0),
+            color,
+        );
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 struct HistoryRow<'a> {
@@ -833,28 +958,14 @@ fn history_row(
                 line_label(ui, vec2(89.0, 27.0), text, egui::Sense::hover());
                 let width = (ui.available_width() - 90.0).max(1.0);
                 let (project, tag) = entry_names(data, row.entry);
-                let mut job = egui::text::LayoutJob::default();
-                let font = egui::FontId::proportional(13.0);
-                job.append(
-                    project,
-                    0.0,
-                    egui::TextFormat::simple(font.clone(), palette.text),
-                );
-                if let Some(tag) = tag {
-                    job.append(
-                        " / ",
-                        0.0,
-                        egui::TextFormat::simple(font.clone(), palette.dim),
-                    );
-                    job.append(tag, 0.0, egui::TextFormat::simple(font, palette.muted));
-                }
+                let job = name_job(palette, project, tag, 13.0);
                 line_label(ui, vec2(width, 27.0), job, egui::Sense::hover())
                     .on_hover_text(entry_name(data, row.entry));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let delete = icon_button_revealed(
                         ui,
                         palette,
-                        Icon::Trash,
+                        Icon::Close,
                         "Удалить запись",
                         true,
                         hovered,
@@ -877,6 +988,19 @@ fn history_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn day_labels_use_russian_month_names() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+        let day = |m, d| NaiveDate::from_ymd_opt(2026, m, d);
+        assert_eq!(day_label(Some(today), today), "Сегодня");
+        assert_eq!(day_label(day(12, 2), today), "Вчера, 2 декабря");
+        assert_eq!(day_label(day(5, 9), today), "9 мая");
+        assert_eq!(
+            day_label(NaiveDate::from_ymd_opt(2025, 1, 31), today),
+            "31 января 2025"
+        );
+    }
 
     #[test]
     fn idle_timer_leaves_room_for_history_in_the_small_window() {
