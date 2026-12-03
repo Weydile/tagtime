@@ -364,6 +364,10 @@ function removeItem(kind, id, name, tag) {
 
 authForm.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (!window.isSecureContext) {
+    notice("auth-status", "Для входа откройте Tagtime по HTTPS.");
+    return;
+  }
   const input = Object.fromEntries(new FormData(authForm));
   input.url = input.url.trim();
   input.key = input.key.trim();

@@ -1,30 +1,47 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod style;
 mod worker;
 
-use std::time::{Duration, Instant};
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
 use chrono::{DateTime, Local};
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, RichText};
 use serde::{Deserialize, Serialize};
+use style::Palette;
 use tagtime::{Action, ApiError, AuthMode, AuthRequest, Dashboard, Entry};
 use uuid::Uuid;
 use worker::{Home, Reply, Request, Worker};
+use zeroize::Zeroizing;
 
-const INK: Color32 = Color32::from_rgb(34, 34, 25);
-const PAPER: Color32 = Color32::from_rgb(255, 254, 249);
-const SAND: Color32 = Color32::from_rgb(245, 243, 235);
-const MOSS: Color32 = Color32::from_rgb(33, 42, 32);
-const LIME: Color32 = Color32::from_rgb(225, 241, 145);
-const MUTED: Color32 = Color32::from_rgb(98, 95, 83);
-const ERROR: Color32 = Color32::from_rgb(143, 53, 36);
+const WINDOW_SIZE: [f32; 2] = [700.0, 510.0];
+
+fn portable_settings_path(executable: &Path) -> Option<PathBuf> {
+    let folder = executable.parent()?;
+    folder
+        .join("Tagtime.portable")
+        .is_file()
+        .then(|| folder.join("Tagtime.settings.ron"))
+}
 
 fn main() -> eframe::Result {
+    let persistence_path = std::env::current_exe()
+        .ok()
+        .as_deref()
+        .and_then(portable_settings_path);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("Tagtime")
-            .with_inner_size([950.0, 690.0])
-            .with_min_inner_size([790.0, 520.0]),
+            .with_inner_size(WINDOW_SIZE)
+            .with_min_inner_size([620.0, 420.0]),
+        window_builder: Some(Box::new(|viewport| {
+            viewport.with_inner_size(WINDOW_SIZE).with_maximized(false)
+        })),
+        persist_window: false,
+        persistence_path,
         ..Default::default()
     };
     eframe::run_native(
@@ -45,7 +62,7 @@ struct Desktop {
     worker: Worker,
     connection: Connection,
     saved_connection: Connection,
-    password: String,
+    password: Zeroizing<String>,
     email: Option<String>,
     home: Option<Home>,
     project: Option<Uuid>,
@@ -64,16 +81,7 @@ struct Notice {
 
 impl Desktop {
     fn new(context: &eframe::CreationContext<'_>) -> std::io::Result<Self> {
-        let mut style = egui::Style::default();
-        style.spacing.item_spacing = egui::vec2(10.0, 9.0);
-        style.spacing.button_padding = egui::vec2(11.0, 7.0);
-        style.visuals = egui::Visuals::light();
-        style.visuals.panel_fill = SAND;
-        style.visuals.window_fill = PAPER;
-        style.visuals.override_text_color = Some(INK);
-        style.visuals.selection.bg_fill = LIME;
-        style.visuals.selection.stroke.color = MOSS;
-        context.egui_ctx.set_style(style);
+        style::configure(&context.egui_ctx);
 
         let saved_connection: Connection = context
             .storage
@@ -83,7 +91,7 @@ impl Desktop {
             worker: Worker::start(context.egui_ctx.clone())?,
             connection: saved_connection.clone(),
             saved_connection,
-            password: String::new(),
+            password: Zeroizing::default(),
             email: None,
             home: None,
             project: None,
@@ -191,72 +199,75 @@ impl Desktop {
 
     fn show_notice(&self, ui: &mut egui::Ui) {
         if let Some(notice) = &self.notice {
-            ui.colored_label(if notice.error { ERROR } else { MOSS }, &notice.message);
+            let palette = Palette::current(ui);
+            ui.colored_label(
+                if notice.error {
+                    palette.danger
+                } else {
+                    palette.text
+                },
+                &notice.message,
+            );
         }
     }
 
     fn sign_in(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(30.0);
+        ui.add_space(16.0);
+        let palette = Palette::current(ui);
         ui.vertical_centered(|ui| {
-            ui.heading(RichText::new("Tagtime").size(35.0).strong());
-            ui.label("Учёт времени по проектам и тегам");
-            ui.add_space(18.0);
-            egui::Frame::new()
-                .fill(PAPER)
-                .corner_radius(14)
-                .inner_margin(23)
-                .show(ui, |ui| {
-                    ui.set_width(390.0);
-                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                        ui.heading("Вход");
-                        let mut mode = None;
-                        ui.add_enabled_ui(!self.pending && !self.unavailable, |ui| {
-                            field(
-                                ui,
-                                "URL проекта Supabase",
-                                &mut self.connection.url,
-                                "https://example.supabase.co",
-                                false,
-                            );
-                            field(
-                                ui,
-                                "Публичный ключ",
-                                &mut self.connection.key,
-                                "sb_publishable_…",
-                                false,
-                            );
-                            field(ui, "Email", &mut self.connection.email, "", false);
-                            let password = field(ui, "Пароль", &mut self.password, "", true);
-                            let submit = password.lost_focus()
-                                && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                            ui.horizontal(|ui| {
-                                if ui.add(primary("Войти")).clicked() || submit {
-                                    mode = Some(AuthMode::Login);
-                                }
-                                if ui.button("Зарегистрироваться").clicked() {
-                                    mode = Some(AuthMode::Signup);
-                                }
-                                if self.pending {
-                                    ui.spinner();
-                                }
-                            });
+            palette.card().show(ui, |ui| {
+                ui.set_width(350.0);
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.heading(RichText::new("Вход в Tagtime").size(22.0).strong());
+                    ui.add_space(5.0);
+                    let mut mode = None;
+                    ui.add_enabled_ui(!self.pending && !self.unavailable, |ui| {
+                        field(
+                            ui,
+                            "URL проекта Supabase",
+                            &mut self.connection.url,
+                            "https://example.supabase.co",
+                            false,
+                        );
+                        field(
+                            ui,
+                            "Публичный ключ",
+                            &mut self.connection.key,
+                            "sb_publishable_…",
+                            false,
+                        );
+                        field(ui, "Email", &mut self.connection.email, "", false);
+                        let password = field(ui, "Пароль", &mut self.password, "", true);
+                        let submit = password.lost_focus()
+                            && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                        ui.horizontal(|ui| {
+                            if ui.add(palette.primary("Войти")).clicked() || submit {
+                                mode = Some(AuthMode::Login);
+                            }
+                            if ui.button("Зарегистрироваться").clicked() {
+                                mode = Some(AuthMode::Signup);
+                            }
+                            if self.pending {
+                                ui.spinner();
+                            }
                         });
-                        self.show_notice(ui);
-                        if let Some(mode) = mode {
-                            self.connection.url = self.connection.url.trim().to_owned();
-                            self.connection.key = self.connection.key.trim().to_owned();
-                            self.connection.email = self.connection.email.trim().to_owned();
-                            let password = std::mem::take(&mut self.password);
-                            self.send(Request::SignIn(AuthRequest {
-                                url: self.connection.url.clone(),
-                                key: self.connection.key.clone(),
-                                email: self.connection.email.clone(),
-                                password,
-                                mode,
-                            }));
-                        }
                     });
+                    self.show_notice(ui);
+                    if let Some(mode) = mode {
+                        self.connection.url = self.connection.url.trim().to_owned();
+                        self.connection.key = self.connection.key.trim().to_owned();
+                        self.connection.email = self.connection.email.trim().to_owned();
+                        let password = std::mem::take(&mut self.password);
+                        self.send(Request::SignIn(AuthRequest {
+                            url: self.connection.url.clone(),
+                            key: self.connection.key.clone(),
+                            email: self.connection.email.clone(),
+                            password,
+                            mode,
+                        }));
+                    }
                 });
+            });
         });
     }
 
@@ -273,7 +284,7 @@ impl Desktop {
 
         let Some(home) = &self.home else { return };
         if home.dashboard.projects.is_empty() {
-            ui.label(RichText::new("Добавьте первый проект, чтобы запустить таймер.").color(MUTED));
+            ui.weak("Добавьте проект, чтобы запустить таймер.");
             return;
         }
 
@@ -284,7 +295,16 @@ impl Desktop {
             for project in &home.dashboard.projects {
                 let selected = next_project == Some(project.id);
                 ui.horizontal(|ui| {
-                    if ui.selectable_label(selected, &project.name).clicked() && !selected {
+                    let width = (ui.available_width() - if selected { 74.0 } else { 0.0 }).max(1.0);
+                    if ui
+                        .add_sized(
+                            [width, 21.0],
+                            egui::Button::selectable(selected, &project.name).truncate(),
+                        )
+                        .on_hover_text(&project.name)
+                        .clicked()
+                        && !selected
+                    {
                         next_project = Some(project.id);
                         next_tag = None;
                     }
@@ -324,8 +344,14 @@ impl Desktop {
                         .filter(|tag| tag.project_id == project.id)
                     {
                         ui.horizontal(|ui| {
+                            let width = (ui.available_width() - 74.0).max(1.0);
                             if ui
-                                .selectable_label(next_tag == Some(tag.id), &tag.name)
+                                .add_sized(
+                                    [width, 20.0],
+                                    egui::Button::selectable(next_tag == Some(tag.id), &tag.name)
+                                        .truncate(),
+                                )
+                                .on_hover_text(&tag.name)
                                 .clicked()
                             {
                                 next_tag = if next_tag == Some(tag.id) {
@@ -379,117 +405,112 @@ impl Desktop {
             .as_ref()
             .and_then(|home| home.dashboard.active.as_ref());
         let mut action = None;
-        egui::Frame::new()
-            .fill(MOSS)
-            .corner_radius(14)
-            .inner_margin(19)
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Таймер").size(18.0).strong().color(PAPER));
-                    ui.label(
-                        RichText::new(if active.is_some() {
-                            "Идёт отсчёт"
-                        } else {
-                            "Остановлен"
-                        })
-                        .color(LIME),
-                    );
+        let palette = Palette::current(ui);
+        palette.card().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Таймер").strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if active.is_some() {
+                        ui.colored_label(palette.accent, "Идёт отсчёт");
+                    } else {
+                        ui.weak("Остановлен");
+                    }
                 });
-                let seconds = active
-                    .and_then(|entry| {
-                        let now = self.home.as_ref()?.dashboard.now_ms;
-                        let started = DateTime::parse_from_rfc3339(&entry.started_at)
-                            .ok()?
-                            .timestamp_millis();
-                        let elapsed = (now as i64)
-                            .saturating_sub(started)
-                            .saturating_add(self.synced_at.elapsed().as_millis() as i64);
-                        Some(elapsed.max(0) as u64 / 1000)
-                    })
-                    .unwrap_or_default();
-                ui.label(
-                    RichText::new(format_duration(seconds))
-                        .size(55.0)
-                        .monospace()
-                        .color(PAPER),
-                );
-                if let Some(entry) = active {
-                    let data = &self
-                        .home
-                        .as_ref()
-                        .expect("active timer came from dashboard")
-                        .dashboard;
-                    ui.label(RichText::new(entry_name(data, entry)).color(PAPER));
-                    if ui.add(primary("Стоп")).clicked() {
+            });
+            let seconds = active
+                .and_then(|entry| {
+                    let now = self.home.as_ref()?.dashboard.now_ms;
+                    let started = DateTime::parse_from_rfc3339(&entry.started_at)
+                        .ok()?
+                        .timestamp_millis();
+                    let elapsed = (now as i64)
+                        .saturating_sub(started)
+                        .saturating_add(self.synced_at.elapsed().as_millis() as i64);
+                    Some(elapsed.max(0) as u64 / 1000)
+                })
+                .unwrap_or_default();
+            ui.label(
+                RichText::new(format_duration(seconds))
+                    .size(42.0)
+                    .monospace(),
+            );
+            if let Some(entry) = active {
+                let data = &self
+                    .home
+                    .as_ref()
+                    .expect("active timer came from dashboard")
+                    .dashboard;
+                ui.horizontal(|ui| {
+                    if ui.add(palette.primary("Стоп")).clicked() {
                         action = Some(Action::Stop { id: entry.id });
                     }
-                } else if let Some(home) = &self.home {
-                    ui.scope(|ui| {
-                        let data = &home.dashboard;
-                        let selected = self.project;
-                        ui.horizontal_wrapped(|ui| {
-                            egui::ComboBox::from_id_salt("timer-project")
+                    ui.label(egui::RichText::new(entry_name(data, entry)).weak());
+                });
+            } else if let Some(home) = &self.home {
+                ui.scope(|ui| {
+                    let data = &home.dashboard;
+                    let selected = self.project;
+                    ui.horizontal_wrapped(|ui| {
+                        egui::ComboBox::from_id_salt("timer-project")
+                            .selected_text(
+                                data.projects
+                                    .iter()
+                                    .find(|project| Some(project.id) == selected)
+                                    .map_or("Выберите проект", |project| {
+                                        project.name.as_str()
+                                    }),
+                            )
+                            .width(125.0)
+                            .truncate()
+                            .show_ui(ui, |ui| {
+                                for project in &data.projects {
+                                    ui.selectable_value(
+                                        &mut self.project,
+                                        Some(project.id),
+                                        &project.name,
+                                    );
+                                }
+                            });
+                        if selected != self.project {
+                            self.tag = None;
+                        }
+                        let tags: Vec<_> = data
+                            .tags
+                            .iter()
+                            .filter(|tag| Some(tag.project_id) == self.project)
+                            .collect();
+                        ui.add_enabled_ui(!tags.is_empty(), |ui| {
+                            egui::ComboBox::from_id_salt("timer-tag")
                                 .selected_text(
-                                    data.projects
-                                        .iter()
-                                        .find(|project| Some(project.id) == selected)
-                                        .map_or("Выберите проект", |project| {
-                                            project.name.as_str()
-                                        }),
+                                    tags.iter()
+                                        .find(|tag| Some(tag.id) == self.tag)
+                                        .map_or("Без тега", |tag| tag.name.as_str()),
                                 )
-                                .width(185.0)
+                                .width(105.0)
+                                .truncate()
                                 .show_ui(ui, |ui| {
-                                    for project in &data.projects {
-                                        ui.selectable_value(
-                                            &mut self.project,
-                                            Some(project.id),
-                                            &project.name,
-                                        );
+                                    ui.selectable_value(&mut self.tag, None, "Без тега");
+                                    for tag in tags {
+                                        ui.selectable_value(&mut self.tag, Some(tag.id), &tag.name);
                                     }
                                 });
-                            if selected != self.project {
-                                self.tag = None;
-                            }
-                            let tags: Vec<_> = data
-                                .tags
-                                .iter()
-                                .filter(|tag| Some(tag.project_id) == self.project)
-                                .collect();
-                            ui.add_enabled_ui(!tags.is_empty(), |ui| {
-                                egui::ComboBox::from_id_salt("timer-tag")
-                                    .selected_text(
-                                        tags.iter()
-                                            .find(|tag| Some(tag.id) == self.tag)
-                                            .map_or("Без тега", |tag| tag.name.as_str()),
-                                    )
-                                    .width(160.0)
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(&mut self.tag, None, "Без тега");
-                                        for tag in tags {
-                                            ui.selectable_value(
-                                                &mut self.tag,
-                                                Some(tag.id),
-                                                &tag.name,
-                                            );
-                                        }
-                                    });
-                            });
-                            if ui
-                                .add_enabled(self.project.is_some(), primary("Старт"))
-                                .clicked()
-                                && let Some(project_id) = self.project
-                            {
-                                action = Some(Action::Start {
-                                    id: Uuid::new_v4(),
-                                    project_id,
-                                    tag_id: self.tag,
-                                });
-                            }
                         });
+                        if ui
+                            .add_enabled(self.project.is_some(), palette.primary("Старт"))
+                            .clicked()
+                            && let Some(project_id) = self.project
+                        {
+                            action = Some(Action::Start {
+                                id: Uuid::new_v4(),
+                                project_id,
+                                tag_id: self.tag,
+                            });
+                        }
                     });
-                }
-            });
+                });
+            }
+        });
         if let Some(action) = action {
             self.send(Request::Change { action, page: 0 });
         }
@@ -499,7 +520,7 @@ impl Desktop {
         ui.heading("История");
         let Some(home) = &self.home else { return };
         if home.dashboard.history.is_empty() {
-            ui.label(RichText::new("Здесь появятся завершённые записи.").color(MUTED));
+            ui.weak("Здесь появятся завершённые записи.");
             return;
         }
         let mut next_page = None;
@@ -533,16 +554,19 @@ impl Desktop {
                     (stop - start).num_seconds().max(0) as u64
                 });
                 ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(&name).strong());
-                        if let Some(start) = start {
-                            let local = start.with_timezone(&Local);
-                            ui.label(
-                                RichText::new(local.format("%d.%m.%Y %H:%M").to_string())
-                                    .color(MUTED),
-                            );
-                        }
-                    });
+                    let name_width = (ui.available_width() - 115.0).max(1.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(name_width, 34.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.add(egui::Label::new(RichText::new(&name).strong()).truncate())
+                                .on_hover_text(&name);
+                            if let Some(start) = start {
+                                let local = start.with_timezone(&Local);
+                                ui.weak(local.format("%d.%m.%Y %H:%M").to_string());
+                            }
+                        },
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .small_button("×")
@@ -582,7 +606,8 @@ impl Desktop {
         let mut submit = false;
         let notice = &self.notice;
         let response = egui::Modal::new(egui::Id::new("editor")).show(ctx, |ui| {
-            ui.set_min_width(290.0);
+            let palette = Palette::current(ui);
+            ui.set_min_width(270.0);
             ui.heading(editor.title);
             ui.add_enabled_ui(!self.pending, |ui| {
                 match &mut editor.input {
@@ -600,12 +625,12 @@ impl Desktop {
                     }
                 }
                 if let Some(notice) = notice {
-                    ui.colored_label(ERROR, &notice.message);
+                    ui.colored_label(palette.danger, &notice.message);
                 }
                 ui.horizontal(|ui| {
                     cancel = ui.button("Отмена").clicked();
                     submit |= ui
-                        .add(primary(match editor.input {
+                        .add(palette.primary(match editor.input {
                             EditorInput::Name { .. } => "Сохранить",
                             EditorInput::Delete { .. } => "Удалить",
                         }))
@@ -638,29 +663,29 @@ impl eframe::App for Desktop {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
 
-        egui::TopBottomPanel::top("header").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("Tagtime");
-                if let Some(email) = &self.email {
-                    let sign_out = ui
-                        .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let clicked = ui
-                                .add_enabled(!self.pending, egui::Button::new("Выйти"))
-                                .clicked();
-                            ui.label(email);
-                            clicked
-                        })
-                        .inner;
-                    if sign_out {
-                        self.send(Request::SignOut);
-                    }
-                }
-            });
-        });
         if self.email.is_some() {
+            egui::TopBottomPanel::top("header").show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.heading("Tagtime");
+                    if let Some(email) = &self.email {
+                        let sign_out = ui
+                            .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let clicked = ui
+                                    .add_enabled(!self.pending, egui::Button::new("Выйти"))
+                                    .clicked();
+                                ui.add(egui::Label::new(RichText::new(email).weak()).truncate());
+                                clicked
+                            })
+                            .inner;
+                        if sign_out {
+                            self.send(Request::SignOut);
+                        }
+                    }
+                });
+            });
             egui::SidePanel::right("projects")
-                .default_width(282.0)
-                .min_width(225.0)
+                .default_width(210.0)
+                .width_range(190.0..=290.0)
                 .show(ctx, |ui| {
                     ui.add_enabled_ui(!self.pending, |ui| self.projects(ui));
                 });
@@ -671,7 +696,7 @@ impl eframe::App for Desktop {
                 return;
             }
             ui.horizontal(|ui| {
-                ui.heading(RichText::new("Учёт времени").size(26.0).strong());
+                ui.heading(RichText::new("Учёт времени").size(20.0).strong());
                 if self.pending {
                     ui.spinner();
                 }
@@ -688,7 +713,7 @@ impl eframe::App for Desktop {
             }
             ui.add_enabled_ui(!self.pending, |ui| {
                 self.timer(ui);
-                ui.add_space(9.0);
+                ui.add_space(4.0);
                 self.history(ui);
             });
         });
@@ -698,10 +723,10 @@ impl eframe::App for Desktop {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, "connection", &self.saved_connection);
     }
-}
 
-fn primary(text: &str) -> egui::Button<'_> {
-    egui::Button::new(RichText::new(text).color(INK).strong()).fill(LIME)
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
 }
 
 fn field(
@@ -805,5 +830,41 @@ impl Editor {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn portable_settings_require_marker_beside_executable() {
+        let folder = std::env::temp_dir().join(format!("tagtime-test-{}", Uuid::new_v4()));
+        std::fs::create_dir(&folder).unwrap();
+        let exe = folder.join("Tagtime.exe");
+        let without_marker = portable_settings_path(&exe);
+        std::fs::write(folder.join("Tagtime.portable"), []).unwrap();
+        let with_marker = portable_settings_path(&exe);
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(without_marker, None);
+        assert_eq!(with_marker, Some(folder.join("Tagtime.settings.ron")));
+    }
+
+    #[test]
+    fn persistent_connection_contains_no_authentication_secrets() {
+        let connection = Connection {
+            url: "https://project.supabase.co".into(),
+            key: "sb_publishable_test".into(),
+            email: "user@example.org".into(),
+        };
+        let saved = serde_json::to_value(connection).unwrap();
+        assert_eq!(
+            saved,
+            serde_json::json!({
+                "url": "https://project.supabase.co",
+                "key": "sb_publishable_test",
+                "email": "user@example.org",
+            })
+        );
     }
 }

@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{net::IpAddr, time::Duration};
 
 use axum::http::StatusCode;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -13,6 +13,12 @@ pub struct Supabase {
     client: Client,
     origin: Url,
     key: String,
+}
+
+#[derive(Serialize)]
+struct PasswordCredentials<'a> {
+    email: &'a str,
+    password: &'a str,
 }
 
 #[derive(Deserialize)]
@@ -62,7 +68,7 @@ impl Supabase {
     pub async fn login(&self, email: &str, password: &str) -> Result<Tokens, ApiError> {
         self.auth_json(
             "token?grant_type=password",
-            json!({ "email": email, "password": password }),
+            PasswordCredentials { email, password },
         )
         .await
     }
@@ -74,7 +80,7 @@ impl Supabase {
             tokens: Option<Tokens>,
         }
         let result: Signup = self
-            .auth_json("signup", json!({ "email": email, "password": password }))
+            .auth_json("signup", PasswordCredentials { email, password })
             .await?;
         Ok(result.tokens)
     }
@@ -98,7 +104,11 @@ impl Supabase {
             .await;
     }
 
-    async fn auth_json<T: DeserializeOwned>(&self, path: &str, body: Value) -> Result<T, ApiError> {
+    async fn auth_json<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: impl Serialize,
+    ) -> Result<T, ApiError> {
         let response = self
             .client
             .post(self.endpoint(&format!("auth/v1/{path}")))
@@ -210,6 +220,18 @@ pub fn parse_origin(raw: &str) -> Result<Url, ApiError> {
     {
         return Err(ApiError::bad("Укажите только адрес проекта Supabase."));
     }
+    if url.scheme() == "http" {
+        let local = url.host_str().is_some_and(|host| {
+            host == "localhost"
+                || host
+                    .trim_matches(['[', ']'])
+                    .parse::<IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        });
+        if !local {
+            return Err(ApiError::bad("Подключение к Supabase требует HTTPS."));
+        }
+    }
     Ok(url)
 }
 
@@ -240,6 +262,25 @@ mod tests {
         assert!(!public_key("sb_secret_example"));
         assert!(public_key("x.eyJyb2xlIjoiYW5vbiJ9.x"));
         assert!(!public_key("x.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.x"));
+    }
+
+    #[test]
+    fn permits_http_only_for_loopback() {
+        for url in [
+            "http://localhost:54321",
+            "http://127.0.0.1:54321",
+            "http://[::1]:54321",
+            "https://supabase.example.org",
+        ] {
+            assert!(parse_origin(url).is_ok());
+        }
+        for url in [
+            "http://supabase.example.org",
+            "http://192.168.0.1:54321",
+            "http://localhost.example.org",
+        ] {
+            assert!(parse_origin(url).is_err());
+        }
     }
 
     #[test]

@@ -12,6 +12,7 @@ use serde_json::json;
 use supabase::{Supabase, Tokens};
 use tokio::sync::Mutex;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 pub use supabase::parse_origin;
 
@@ -29,7 +30,7 @@ pub struct AuthRequest {
     pub url: String,
     pub key: String,
     pub email: String,
-    pub password: String,
+    pub password: Zeroizing<String>,
     pub mode: AuthMode,
 }
 

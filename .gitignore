@@ -3,3 +3,5 @@
 /.env.*
 /supabase/.temp/
 /supabase/.branches/
+
+Tagtime.settings.ron

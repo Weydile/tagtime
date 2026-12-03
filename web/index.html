@@ -29,7 +29,7 @@
         <h1>Учёт времени</h1>
         <p>Запускайте таймер для проекта и отмечайте, над чем работаете, с помощью тегов.</p>
       </div>
-      <form id="auth-form" class="card sign-form">
+      <form id="auth-form" method="post" class="card sign-form">
         <h2 id="signin-title">Вход в Tagtime</h2>
         <p class="hint">Подключите свой проект Supabase.</p>
         <div class="form-controls">
@@ -40,7 +40,7 @@
             <input name="key" placeholder="sb_publishable_…" required maxlength="4096" spellcheck="false" autocomplete="off">
           </label>
           <label>Email
-            <input name="email" type="email" placeholder="you@example.com" required maxlength="320" autocomplete="username">
+            <input name="email" type="email" required maxlength="320" autocomplete="username">
           </label>
           <label>Пароль
             <input name="password" type="password" required maxlength="1024" autocomplete="current-password">
