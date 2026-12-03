@@ -51,6 +51,8 @@ jobs:
           "TAGTIME_ISCC=$(Join-Path $directory 'ISCC.exe')" >> $env:GITHUB_ENV
       - name: Package installer and portable ZIP
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           $metadata = cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -62,15 +64,46 @@ jobs:
           $dist = (New-Item -ItemType Directory -Path dist).FullName
           $payload = (New-Item -ItemType Directory -Path dist/Tagtime).FullName
           Copy-Item target/release/tagtime-desktop.exe dist/Tagtime/Tagtime.exe
-          Copy-Item README.md, LICENSE dist/Tagtime/
+          Copy-Item README.md, LICENSE, assets/fonts/*-OFL.txt dist/Tagtime/
           Copy-Item supabase/migrations/20261203000000_tagtime.sql dist/Tagtime/tagtime.sql
 
           & $env:TAGTIME_ISCC "/DAppVersion=$version" "/DPayloadDir=$payload" "/O$dist" installer/Tagtime.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $setup = Join-Path $dist "Tagtime-v$version-windows-x64-setup.exe"
           $install = Join-Path $env:RUNNER_TEMP 'tagtime-install-check'
-          $result = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$install`"" -Wait -PassThru
-          if ($result.ExitCode -ne 0) { exit $result.ExitCode }
+          $installArguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
+          $location = "/DIR=`"$install`""
+          $previous = gh release list --repo $env:GITHUB_REPOSITORY --exclude-drafts --exclude-pre-releases --limit 10 --json tagName --jq '.[].tagName'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $previousTag = $previous | Where-Object { $_ -ne "v$version" } | Select-Object -First 1
+          if ($previousTag) {
+            $previousInstaller = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$previousTag" --jq '.assets[] | select(.name | endswith("-windows-x64-setup.exe")) | [.browser_download_url,.digest] | @tsv'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if ($previousInstaller) {
+            $url, $digest = $previousInstaller -split "`t"
+            $oldSetup = Join-Path $env:RUNNER_TEMP 'tagtime-previous-setup.exe'
+            Invoke-WebRequest -Uri $url -OutFile $oldSetup
+            if ("sha256:$((Get-FileHash -Algorithm SHA256 $oldSetup).Hash.ToLowerInvariant())" -ne $digest) {
+              throw 'Previous installer checksum did not match.'
+            }
+            $result = Start-Process -FilePath $oldSetup -ArgumentList ($installArguments + $location) -Wait -PassThru
+            if ($result.ExitCode -ne 0) { exit $result.ExitCode }
+            $profile = Join-Path $env:APPDATA 'Tagtime/data'
+            $testSettings = Join-Path $profile 'app.ron'
+            New-Item -ItemType Directory -Force -Path $profile | Out-Null
+            Set-Content -Path $testSettings -Value 'upgrade-test'
+            $settingsHash = (Get-FileHash $testSettings).Hash
+            # Leave /DIR unset so the upgrade must discover the previous install.
+            $result = Start-Process -FilePath $setup -ArgumentList $installArguments -Wait -PassThru
+            if ($result.ExitCode -ne 0) { exit $result.ExitCode }
+            if ((Get-FileHash $testSettings).Hash -ne $settingsHash) { throw 'Upgrade changed user settings.' }
+            Write-Output "Upgrade from $previousTag preserved the user settings."
+            Remove-Item $testSettings
+          } else {
+            $result = Start-Process -FilePath $setup -ArgumentList ($installArguments + $location) -Wait -PassThru
+            if ($result.ExitCode -ne 0) { exit $result.ExitCode }
+          }
           $installedExe = Join-Path $install 'Tagtime.exe'
           if ((Get-FileHash $installedExe).Hash -ne (Get-FileHash "$payload/Tagtime.exe").Hash) {
             throw 'Installed executable does not match the release binary.'
@@ -140,7 +173,7 @@ jobs:
           installer="Tagtime-${RELEASE_TAG}-windows-x64-setup.exe"
           sha256sum --check --strict SHA256SUMS.txt
           unzip -t "$archive"
-          for file in README.md LICENSE tagtime.sql Tagtime.portable; do
+          for file in README.md LICENSE Inter-OFL.txt JetBrainsMono-OFL.txt tagtime.sql Tagtime.portable; do
             unzip -p "$archive" "Tagtime/$file" > /dev/null
           done
           unzip -p "$archive" Tagtime/Tagtime.exe > Tagtime.exe

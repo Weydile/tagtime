@@ -23,6 +23,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 Source: "{#PayloadDir}\Tagtime.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadDir}\*-OFL.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\tagtime.sql"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
