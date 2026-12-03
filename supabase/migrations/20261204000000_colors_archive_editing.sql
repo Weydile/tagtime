@@ -1,4 +1,4 @@
--- Tagtime 0.4: project and tag colours, archived projects and editing finished entries.
+-- Tagtime 1.0: project and tag colours, archived projects and editing finished entries.
 begin;
 
 alter table tagtime.projects
