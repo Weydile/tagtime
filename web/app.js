@@ -208,14 +208,60 @@ function renderTimer() {
   context.hidden = !active;
   if (active) {
     const { project, tag } = namesFor(active);
+    const since = new Date(active.started_at).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" });
     context.replaceChildren(dot(colorOf(active.project_id, active.tag_id)),
-      document.createTextNode(tag ? project + " / " + tag : project));
+      document.createTextNode((tag ? project + " / " + tag : project) + " · с " + since),
+      button("✎", "icon-button", editStart, "Изменить начало"));
   } else {
     context.textContent = "";
   }
   byId("timer-form").hidden = Boolean(active);
   byId("stop").hidden = !active;
+  renderQuickStart();
   tick();
+}
+
+function renderQuickStart() {
+  const box = byId("quick-start");
+  const active = data?.active;
+  box.replaceChildren(...(data?.recent || []).map((pair) => {
+    const { project, tag } = namesFor(pair);
+    const name = tag ? project + " / " + tag : project;
+    const current = active?.project_id === pair.project_id && (active?.tag_id || null) === (pair.tag_id || null);
+    const chip = button("", "chip", () => mutate({
+      type: "start",
+      id: crypto.randomUUID(),
+      project_id: pair.project_id,
+      tag_id: pair.tag_id || null,
+      replace: data.active?.id || null,
+    }, { targetPage: 0 }), current ? name + ": уже идёт" : "Запустить: " + name);
+    chip.append(dot(colorOf(pair.project_id, pair.tag_id)), node("span", "chip-name", name));
+    chip.disabled = current;
+    chip.classList.toggle("current", current);
+    return chip;
+  }));
+  box.hidden = !box.children.length;
+}
+
+function startHint() {
+  const start = Date.parse(byId("active-start").value);
+  const length = Date.now() - start;
+  byId("start-hint").textContent = Number.isNaN(start) ? "Укажите дату и время начала."
+    : length < 0 ? "Начало в будущем." : "На таймере станет " + duration(length) + ".";
+}
+
+function editStart() {
+  const active = data?.active;
+  if (!active) return;
+  const { project, tag } = namesFor(active);
+  openEditor({ title: "Начало таймера", detail: tag ? project + " / " + tag : project, start: active });
+}
+
+function startAction() {
+  const start = new Date(byId("active-start").value);
+  if (Number.isNaN(start.getTime())) throw new Error("Укажите дату и время начала.");
+  if (start.getTime() - Date.now() > 60_000) throw new Error("Начало таймера не может быть в будущем.");
+  return { type: "set_active_start", id: edit.start.id, started_at: start.toISOString() };
 }
 
 const dateFormat = new Intl.DateTimeFormat("ru", {
@@ -432,7 +478,7 @@ function openEditor(options) {
   const detail = byId("editor-detail");
   detail.textContent = options.detail || "";
   detail.hidden = !options.detail;
-  const named = !options.remove && !options.entry;
+  const named = !options.remove && !options.entry && !options.start;
   byId("editor-field").hidden = !named;
   const input = byId("editor-name");
   input.required = named;
@@ -442,6 +488,11 @@ function openEditor(options) {
   if (options.colors) renderColors(colorChoice, options.colors.inherit);
   byId("entry-fields").hidden = !options.entry;
   if (options.entry) fillEntry(options.entry);
+  byId("start-fields").hidden = !options.start;
+  if (options.start) {
+    byId("active-start").value = localValue(new Date(options.start.started_at));
+    startHint();
+  }
   const archive = byId("archive-editor");
   archive.hidden = !options.archive;
   archive.textContent = options.archive?.archived ? "Из архива" : "В архив";
@@ -454,7 +505,7 @@ function openEditor(options) {
   else if (named) {
     input.focus();
     input.select();
-  } else byId("entry-start").focus();
+  } else byId(options.start ? "active-start" : "entry-start").focus();
 }
 
 function removeItem(kind, id, name, tag) {
@@ -617,6 +668,7 @@ byId("archive-editor").addEventListener("click", () => {
 byId("entry-project").addEventListener("change", () => fillEntryTags());
 byId("entry-start").addEventListener("input", syncDuration);
 byId("entry-end").addEventListener("input", syncDuration);
+byId("active-start").addEventListener("input", startHint);
 byId("entry-duration").addEventListener("input", () => {
   const length = parseDuration(byId("entry-duration").value);
   const start = Date.parse(byId("entry-start").value);
@@ -626,10 +678,10 @@ editor.addEventListener("cancel", (event) => { if (busy) event.preventDefault();
 editorForm.addEventListener("submit", (event) => {
   event.preventDefault();
   if (busy || !edit) return;
-  const { action, remove, onSaved, entry } = edit;
-  if (entry) {
+  const { action, remove, onSaved, entry, start } = edit;
+  if (entry || start) {
     try {
-      mutate(entryAction());
+      mutate(start ? startAction() : entryAction());
     } catch (error) {
       notice("editor-error", error.message);
     }

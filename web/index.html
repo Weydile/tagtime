@@ -78,6 +78,7 @@
               <button id="start" class="button primary" type="submit"><span aria-hidden="true">▶</span> Старт</button>
             </form>
             <button id="stop" class="button primary stop" type="button" hidden><span aria-hidden="true">■</span> Стоп</button>
+            <div id="quick-start" class="quick-start" aria-label="Быстрый запуск" hidden></div>
           </section>
 
           <section class="card history-card" aria-labelledby="history-title">
@@ -139,6 +140,12 @@
             <span class="hint">сдвигает конец</span>
           </span>
         </label>
+      </div>
+      <div id="start-fields" class="start-fields" hidden>
+        <label>Начало
+          <input id="active-start" type="datetime-local" step="1">
+        </label>
+        <p id="start-hint" class="hint"></p>
       </div>
       <p id="editor-error" class="notice" role="status" hidden></p>
       <div class="dialog-actions">

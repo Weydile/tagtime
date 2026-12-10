@@ -17,6 +17,10 @@ use zeroize::Zeroizing;
 pub use supabase::parse_origin;
 
 const HISTORY_SIZE: usize = 20;
+/// How many recent project and tag pairs the quick-start list shows.
+pub const RECENT_SIZE: usize = 5;
+/// How many latest entries are scanned for the quick-start list.
+const RECENT_SCAN: usize = 100;
 
 pub fn http_client() -> Result<Client, reqwest::Error> {
     Client::builder()
@@ -139,6 +143,13 @@ pub struct Entry {
     pub stopped_at: Option<String>,
 }
 
+/// A project and tag pair from the latest entries, for starting it again in one click.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Recent {
+    pub project_id: Uuid,
+    pub tag_id: Option<Uuid>,
+}
+
 #[derive(Clone, Serialize)]
 pub struct Dashboard {
     pub email: String,
@@ -146,6 +157,8 @@ pub struct Dashboard {
     pub tags: Vec<Tag>,
     pub active: Option<Entry>,
     pub history: Vec<Entry>,
+    /// The latest distinct project and tag pairs, newest first, without archived projects.
+    pub recent: Vec<Recent>,
     pub has_more: bool,
     pub now_ms: u64,
 }
@@ -196,6 +209,11 @@ pub enum Action {
     },
     Stop {
         id: Uuid,
+    },
+    /// Moves the start of the running entry.
+    SetActiveStart {
+        id: Uuid,
+        started_at: String,
     },
     UpdateEntry {
         id: Uuid,
@@ -312,12 +330,20 @@ impl Session {
             ("offset", &offset),
             ("limit", &limit),
         ];
-        let (projects, tags, active, mut history) = tokio::try_join!(
+        let recent_limit = RECENT_SCAN.to_string();
+        let recent_query = [
+            ("select", "project_id,tag_id"),
+            ("order", order),
+            ("limit", &recent_limit),
+        ];
+        let (projects, tags, active, mut history, latest) = tokio::try_join!(
             read_all::<Project>(db, &token, "projects", "id,name,color,archived"),
             read_all::<Tag>(db, &token, "tags", "id,project_id,name,color"),
             db.select::<Vec<Entry>>(&token, "entries", &active_query),
             db.select::<Vec<Entry>>(&token, "entries", &history_query),
+            db.select::<Vec<Recent>>(&token, "entries", &recent_query),
         )?;
+        let recent = recent_pairs(&latest, &projects, &tags);
         let has_more = history.len() > HISTORY_SIZE;
         history.truncate(HISTORY_SIZE);
         let now_ms = SystemTime::now()
@@ -330,6 +356,7 @@ impl Session {
             tags,
             active: active.into_iter().next(),
             history,
+            recent,
             has_more,
             now_ms,
         })
@@ -402,6 +429,15 @@ impl Session {
                 None,
                 json!({ "entry_id": id }),
             ),
+            Action::SetActiveStart { id, started_at } => (
+                Method::POST,
+                "rpc/set_active_start",
+                None,
+                json!({
+                    "entry_id": id,
+                    "new_started_at": timestamp_field(&started_at)?,
+                }),
+            ),
             Action::UpdateEntry {
                 id,
                 project_id,
@@ -439,6 +475,27 @@ impl Session {
             )
             .await
     }
+}
+
+/// Keeps the first occurrence of each project and tag pair whose project is active
+/// and whose tag still exists, up to `RECENT_SIZE` pairs.
+pub fn recent_pairs(latest: &[Recent], projects: &[Project], tags: &[Tag]) -> Vec<Recent> {
+    let mut pairs: Vec<Recent> = Vec::with_capacity(RECENT_SIZE);
+    for pair in latest {
+        if pairs.len() == RECENT_SIZE {
+            break;
+        }
+        let project_ok = projects
+            .iter()
+            .any(|project| project.id == pair.project_id && !project.archived);
+        let tag_ok = pair
+            .tag_id
+            .is_none_or(|id| tags.iter().any(|tag| tag.id == id));
+        if project_ok && tag_ok && !pairs.contains(pair) {
+            pairs.push(*pair);
+        }
+    }
+    pairs
 }
 
 async fn read_all<T: DeserializeOwned>(
@@ -588,6 +645,7 @@ mod tests {
             tags: vec![plain.clone(), red.clone()],
             active: None,
             history: Vec::new(),
+            recent: Vec::new(),
             has_more: false,
             now_ms: 0,
         };
@@ -608,6 +666,41 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(action, Action::Start { replace: None, .. }));
+    }
+
+    #[test]
+    fn recent_pairs_are_distinct_newest_first_and_skip_archived() {
+        let (a, b, old) = (
+            project(Color::Blue, false),
+            project(Color::Green, false),
+            project(Color::Red, true),
+        );
+        let tag = Tag {
+            id: Uuid::new_v4(),
+            project_id: a.id,
+            name: "тег".to_owned(),
+            color: None,
+        };
+        let pair = |project: &Project, tag_id| Recent {
+            project_id: project.id,
+            tag_id,
+        };
+        let latest = [
+            pair(&a, Some(tag.id)),
+            pair(&a, None),
+            pair(&a, Some(tag.id)),
+            pair(&old, None),
+            pair(&b, None),
+            pair(&a, Some(Uuid::new_v4())),
+        ];
+        let projects = [a.clone(), b.clone(), old];
+        assert_eq!(
+            recent_pairs(&latest, &projects, std::slice::from_ref(&tag)),
+            [pair(&a, Some(tag.id)), pair(&a, None), pair(&b, None)]
+        );
+        let many: Vec<_> = (0..8).map(|_| project(Color::Teal, false)).collect();
+        let latest: Vec<_> = many.iter().map(|project| pair(project, None)).collect();
+        assert_eq!(recent_pairs(&latest, &many, &[]).len(), RECENT_SIZE);
     }
 
     #[test]

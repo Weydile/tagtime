@@ -1,4 +1,5 @@
-//! The form that edits a finished entry: project, tag, start, end and duration.
+//! The forms that edit a finished entry (project, tag, start, end and duration)
+//! and the start of the running timer.
 
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, TimeZone, Timelike};
 use tagtime::{Action, Entry};
@@ -124,6 +125,70 @@ impl EntryForm {
             stopped_at: end.to_rfc3339(),
         })
     }
+}
+
+/// The start of the running timer: a date and a time.
+pub struct StartForm {
+    pub id: Uuid,
+    start: Option<NaiveDateTime>,
+    pub date: String,
+    pub time: String,
+    pub focus: bool,
+}
+
+impl StartForm {
+    pub fn new(entry: &Entry) -> Option<Self> {
+        if entry.stopped_at.is_some() {
+            return None;
+        }
+        let start = DateTime::parse_from_rfc3339(&entry.started_at)
+            .ok()?
+            .with_timezone(&Local)
+            .naive_local();
+        Some(Self {
+            id: entry.id,
+            start: Some(start),
+            date: start.format(DATE).to_string(),
+            time: clock_text(start.time()),
+            focus: true,
+        })
+    }
+
+    pub fn changed(&mut self) {
+        self.start = combine(&self.date, &self.time, self.start);
+    }
+
+    pub fn invalid(&self) -> bool {
+        self.start.is_none()
+    }
+
+    /// The time the timer would show with this start.
+    pub fn elapsed(&self, now: DateTime<Local>) -> Option<TimeDelta> {
+        let start = Local.from_local_datetime(&self.start?).earliest()?;
+        Some(now - start)
+    }
+
+    pub fn action(&self, now: DateTime<Local>) -> Result<Action, &'static str> {
+        let start = self
+            .start
+            .ok_or("Проверьте формат: дата ДД.ММ.ГГГГ, время ЧЧ:ММ.")?;
+        let start = Local
+            .from_local_datetime(&start)
+            .earliest()
+            .ok_or("Такого времени нет в вашем часовом поясе.")?;
+        if start > now + TimeDelta::minutes(1) {
+            return Err("Начало таймера не может быть в будущем.");
+        }
+        Ok(Action::SetActiveStart {
+            id: self.id,
+            started_at: start.to_rfc3339(),
+        })
+    }
+}
+
+/// Formats a length as `H:MM:SS`.
+pub fn length_text(length: TimeDelta) -> String {
+    duration_text(length)
 }
 
 /// Reads a date and a time, keeping the previous seconds while the minutes stay the same.
@@ -270,6 +335,47 @@ mod tests {
             form.action(later()),
             Ok(Action::UpdateEntry { .. })
         ));
+    }
+
+    #[test]
+    fn moves_the_start_of_the_running_timer() {
+        let started = Local.with_ymd_and_hms(2026, 12, 3, 11, 5, 30).unwrap();
+        let running = Entry {
+            id: Uuid::new_v4(),
+            project_id: Uuid::new_v4(),
+            tag_id: None,
+            started_at: started.to_rfc3339(),
+            stopped_at: None,
+        };
+        let mut form = StartForm::new(&running).unwrap();
+        assert_eq!(
+            (form.date.as_str(), form.time.as_str()),
+            ("03.12.2026", "11:05")
+        );
+        let now = Local.with_ymd_and_hms(2026, 12, 3, 12, 0, 0).unwrap();
+        form.time = "10:30".into();
+        form.changed();
+        assert_eq!(form.elapsed(now), Some(TimeDelta::minutes(90)));
+        assert!(matches!(
+            form.action(now),
+            Ok(Action::SetActiveStart { .. })
+        ));
+
+        form.time = "12:30".into();
+        form.changed();
+        assert_eq!(
+            form.action(now).err(),
+            Some("Начало таймера не может быть в будущем.")
+        );
+        form.time = "25:00".into();
+        form.changed();
+        assert!(form.invalid());
+
+        let finished = Entry {
+            stopped_at: Some(now.to_rfc3339()),
+            ..running
+        };
+        assert!(StartForm::new(&finished).is_none());
     }
 
     #[test]

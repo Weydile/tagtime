@@ -168,3 +168,16 @@ input::placeholder { color: #716e61; }
   .entry-fields { grid-template-columns: 1fr; }
   .history-row .icon-button { min-width: 28px; }
 }
+.quick-start { display: flex; flex-wrap: wrap; gap: 7px; }
+.chip {
+  display: inline-flex; align-items: center; max-width: 100%; min-height: 32px; padding: 5px 12px;
+  border: 1px solid #4f5b4b; border-radius: 999px; background: #2c372b; color: #f9f7e9;
+  font-size: .84rem; font-weight: 560; cursor: pointer;
+}
+.chip:hover:not(:disabled) { background: #3a4838; border-color: #7a8664; }
+.chip.current:disabled { opacity: 1; cursor: default; border-color: var(--accent); }
+.chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 22ch; }
+.timer-context { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.timer-context .icon-button { color: #d6d8ca; min-width: 30px; min-height: 30px; }
+.timer-context .icon-button:hover:not(:disabled) { background: #344231; color: #f9f7e9; }
+.start-fields { display: grid; gap: 8px; }

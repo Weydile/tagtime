@@ -11,7 +11,7 @@ use std::{
 };
 
 use eframe::egui;
-use entry::EntryForm;
+use entry::{EntryForm, StartForm};
 use serde::{Deserialize, Serialize};
 use tagtime::{Action, ApiError, Color};
 use uuid::Uuid;
@@ -252,6 +252,7 @@ enum Editor {
         focus: bool,
     },
     Entry(EntryForm),
+    Start(StartForm),
     Delete {
         title: &'static str,
         name: String,
@@ -295,6 +296,7 @@ impl Editor {
             Self::Tag { id: None, .. } => "Новый тег",
             Self::Tag { .. } => "Тег",
             Self::Entry(_) => "Запись",
+            Self::Start(_) => "Начало таймера",
             Self::Delete { title, .. } => title,
         }
     }
@@ -311,6 +313,7 @@ impl Editor {
         Ok(match self {
             Self::Delete { action, .. } => action.clone(),
             Self::Entry(form) => form.action(chrono::Local::now())?,
+            Self::Start(form) => form.action(chrono::Local::now())?,
             Self::Project {
                 id: None,
                 name: text,

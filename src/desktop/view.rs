@@ -1,11 +1,11 @@
 use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime};
 use eframe::egui::{self, Align, Color32, Layout, RichText, Stroke, vec2};
-use tagtime::{Action, AuthMode, AuthRequest, Color, Dashboard, Entry, Project, Tag};
+use tagtime::{Action, AuthMode, AuthRequest, Color, Dashboard, Entry, Project, Recent, Tag};
 use uuid::Uuid;
 
 use crate::{
     Desktop, Editor, Request,
-    entry::{EntryForm, Field},
+    entry::{EntryForm, Field, StartForm, length_text},
     style::{
         Icon, Palette, brand, dot, icon_button, icon_button_colored, icon_button_revealed,
         semibold, timer_button,
@@ -46,6 +46,7 @@ impl Desktop {
                     self.show_notice(ui, &palette);
                 }
                 ui.add_enabled_ui(!self.pending, |ui| self.timer(ui, &palette));
+                ui.add_enabled_ui(!self.pending, |ui| self.quick_start(ui, &palette));
                 ui.add_space(9.0);
                 self.history(ui, &palette);
             });
@@ -419,6 +420,7 @@ impl Desktop {
 
     fn timer(&mut self, ui: &mut egui::Ui, palette: &Palette) {
         let mut action = None;
+        let mut edit_start = None;
         palette.card().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             let data = self.home.as_ref().map(|home| &home.dashboard);
@@ -458,8 +460,16 @@ impl Desktop {
                                 }
                                 job.wrap.max_rows = 1;
                                 job.wrap.break_anywhere = true;
-                                ui.add(egui::Label::new(job).truncate())
-                                    .on_hover_text(entry_name(data, entry));
+                                let name_width = (ui.available_width() - 30.0).max(1.0);
+                                ui.allocate_ui(vec2(name_width, 20.0), |ui| {
+                                    ui.add(egui::Label::new(job).truncate())
+                                        .on_hover_text(entry_name(data, entry));
+                                });
+                                if icon_button(ui, palette, Icon::Edit, "Изменить начало", true)
+                                    .clicked()
+                                {
+                                    edit_start = StartForm::new(entry);
+                                }
                             });
                             ui.label(RichText::new(clock(elapsed, true)).monospace().size(47.0));
                         },
@@ -540,6 +550,101 @@ impl Desktop {
         if let Some(action) = action {
             self.send(Request::Change { action, page: 0 });
         }
+        if let Some(form) = edit_start {
+            self.open_editor(Editor::Start(form));
+        }
+    }
+
+    /// Chips for the latest project and tag pairs. A click starts the pair,
+    /// stopping the running timer first.
+    fn quick_start(&mut self, ui: &mut egui::Ui, palette: &Palette) {
+        let Some(home) = &self.home else { return };
+        let data = &home.dashboard;
+        if data.recent.is_empty() {
+            return;
+        }
+        let running = data.active.as_ref().map(|entry| Recent {
+            project_id: entry.project_id,
+            tag_id: entry.tag_id,
+        });
+        let mut picked = None;
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+            ui.spacing_mut().button_padding = vec2(9.0, 5.0);
+            for pair in &data.recent {
+                let current = running == Some(*pair);
+                let project = data
+                    .project(pair.project_id)
+                    .map_or("Проект", |project| project.name.as_str());
+                let tag = data.tag(pair.tag_id).map(|tag| tag.name.as_str());
+                let font = egui::FontId::proportional(12.5);
+                let mut job = egui::text::LayoutJob::default();
+                job.append(
+                    "●",
+                    0.0,
+                    egui::TextFormat::simple(
+                        egui::FontId::proportional(10.0),
+                        palette.swatch(data.color_of(pair.project_id, pair.tag_id)),
+                    ),
+                );
+                job.append(
+                    project,
+                    6.0,
+                    egui::TextFormat::simple(font.clone(), palette.text),
+                );
+                if let Some(tag) = tag {
+                    job.append(
+                        "/",
+                        5.0,
+                        egui::TextFormat::simple(font.clone(), palette.dim),
+                    );
+                    job.append(tag, 5.0, egui::TextFormat::simple(font, palette.muted));
+                }
+                job.wrap.max_rows = 1;
+                job.wrap.max_width = 170.0;
+                job.wrap.break_anywhere = true;
+                let name =
+                    tag.map_or_else(|| project.to_owned(), |tag| format!("{project} / {tag}"));
+                let button = egui::Button::new(job)
+                    .fill(if current {
+                        palette.hover
+                    } else {
+                        palette.panel
+                    })
+                    .stroke(Stroke::new(
+                        1.0_f32,
+                        if current {
+                            palette.accent
+                        } else {
+                            palette.line
+                        },
+                    ))
+                    .corner_radius(14);
+                let response = ui
+                    .add_enabled(!current, button)
+                    .on_hover_text(format!("Запустить: {name}"))
+                    .on_disabled_hover_text("Уже идёт")
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if response.clicked() {
+                    picked = Some(*pair);
+                }
+            }
+        });
+        let Some(pair) = picked else { return };
+        let replace = data.active.as_ref().map(|entry| entry.id);
+        let page = home.page;
+        self.project = Some(pair.project_id);
+        self.tag = pair.tag_id;
+        self.send(Request::Change {
+            action: Action::Start {
+                id: Uuid::new_v4(),
+                project_id: pair.project_id,
+                tag_id: pair.tag_id,
+                replace,
+            },
+            page,
+        });
     }
 
     fn history(&mut self, ui: &mut egui::Ui, palette: &Palette) {
@@ -686,6 +791,7 @@ impl Desktop {
         let mut outcome = None;
         let width = match editor {
             Editor::Entry(_) => 396.0,
+            Editor::Start(_) => 320.0,
             Editor::Project { .. } | Editor::Tag { .. } => 352.0,
             Editor::Delete { .. } => 296.0,
         };
@@ -695,7 +801,7 @@ impl Desktop {
                 ui.set_width(width);
                 ui.horizontal(|ui| {
                     ui.label(semibold(editor.title(), 15.0));
-                    if matches!(editor, Editor::Entry(_)) {
+                    if matches!(editor, Editor::Entry(_) | Editor::Start(_)) {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if icon_button(ui, palette, Icon::Close, "Закрыть", !pending).clicked()
                             {
@@ -790,6 +896,7 @@ impl Desktop {
                             submit
                         }
                         Editor::Entry(form) => entry_form(ui, palette, data, form),
+                        Editor::Start(form) => start_form(ui, palette, form),
                         Editor::Delete { name, .. } => {
                             ui.label(
                                 RichText::new(format!("{name}. Это действие нельзя отменить."))
@@ -1060,6 +1167,35 @@ fn entry_form(
         ui.add_space(10.0);
         day_timeline(ui, palette, data, form);
     }
+    submit
+}
+
+/// The start of the running timer: date and time, with the elapsed time it gives.
+fn start_form(ui: &mut egui::Ui, palette: &Palette, form: &mut StartForm) -> bool {
+    let mut submit = false;
+    let label = ui.label(RichText::new("Начало").size(12.0).weak());
+    ui.horizontal(|ui| {
+        let invalid = form.invalid();
+        let date = time_input(ui, palette, &mut form.date, 116.0, invalid, "ДД.ММ.ГГГГ")
+            .labelled_by(label.id);
+        let time =
+            time_input(ui, palette, &mut form.time, 76.0, invalid, "ЧЧ:ММ").labelled_by(label.id);
+        if std::mem::take(&mut form.focus) {
+            time.request_focus();
+        }
+        submit |= entered(ui, &date) || entered(ui, &time);
+        if date.changed() || time.changed() {
+            form.changed();
+        }
+    });
+    let hint = match form.elapsed(Local::now()) {
+        Some(length) if length >= chrono::TimeDelta::zero() => {
+            format!("На таймере станет {}", length_text(length))
+        }
+        Some(_) => "Начало в будущем".to_owned(),
+        None => "Таймер продолжит идти от нового начала".to_owned(),
+    };
+    ui.label(RichText::new(hint).size(12.0).color(palette.dim));
     submit
 }
 
