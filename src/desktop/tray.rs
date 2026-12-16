@@ -4,9 +4,14 @@ use std::{
 };
 
 use eframe::egui::{self, ViewportCommand};
+use raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle};
 use tray_icon::{
     Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     menu::{Menu, MenuEvent, MenuItem},
+};
+use windows_sys::Win32::{
+    Foundation::HWND,
+    UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE, WM_PAINT},
 };
 
 enum Action {
@@ -22,7 +27,11 @@ pub struct Tray {
 }
 
 impl Tray {
-    pub fn new(ctx: &egui::Context) -> Result<Self, Box<dyn Error>> {
+    pub fn new(context: &eframe::CreationContext<'_>) -> Result<Self, Box<dyn Error>> {
+        let RawWindowHandle::Win32(window) = context.window_handle()?.as_raw() else {
+            return Err(HandleError::NotSupported.into());
+        };
+        let hwnd = window.hwnd.get();
         let icon = Icon::from_resource(1, Some((32, 32)))?;
         let menu = Menu::new();
         let open = MenuItem::new("Открыть", true, None);
@@ -36,10 +45,18 @@ impl Tray {
             .build()?;
 
         let (send, actions) = mpsc::channel();
-        let ctx = ctx.clone();
         let dispatch = move |action| {
+            let exit = matches!(action, Action::Exit);
             if send.send(action).is_ok() {
-                ctx.request_repaint();
+                // A normal repaint request can be deferred while the window is hidden.
+                // Queue a window message so winit runs the update even in the tray.
+                unsafe {
+                    let hwnd = hwnd as HWND;
+                    if exit {
+                        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                    }
+                    PostMessageW(hwnd, WM_PAINT, 0, 0);
+                }
             }
         };
         let open_from_icon = dispatch.clone();
@@ -84,7 +101,6 @@ impl Tray {
                 }
                 Action::Exit => {
                     self.exiting = true;
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
                     return false;
                 }
             }

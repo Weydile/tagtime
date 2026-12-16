@@ -100,7 +100,7 @@ impl Desktop {
         Ok(Self {
             worker: Worker::start(context.egui_ctx.clone())?,
             #[cfg(windows)]
-            tray: match tray::Tray::new(&context.egui_ctx) {
+            tray: match tray::Tray::new(context) {
                 Ok(tray) => Some(tray),
                 Err(error) => {
                     eprintln!("Tagtime: {error}");

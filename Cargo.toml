@@ -7,7 +7,7 @@ license = "MIT"
 description = "A small Supabase-backed time tracker with project-scoped tags"
 
 [features]
-desktop = ["dep:chrono", "dep:eframe", "dep:tray-icon", "dep:winresource"]
+desktop = ["dep:chrono", "dep:eframe", "dep:raw-window-handle", "dep:tray-icon", "dep:windows-sys", "dep:winresource"]
 
 [[bin]]
 name = "tagtime-desktop"
@@ -27,7 +27,9 @@ uuid = { version = "1", features = ["v4", "serde"] }
 zeroize = { version = "1", features = ["serde"] }
 
 [target.'cfg(windows)'.dependencies]
+raw-window-handle = { version = "0.6", optional = true }
 tray-icon = { version = "0.24", default-features = false, optional = true }
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"], optional = true }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = { version = "0.1", default-features = false, optional = true }
