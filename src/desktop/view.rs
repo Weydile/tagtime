@@ -1875,6 +1875,8 @@ mod tests {
         let (requests, _inbox) = tokio::sync::mpsc::unbounded_channel();
         let (_outbox, replies) = std::sync::mpsc::channel();
         let mut desktop = Desktop {
+            #[cfg(windows)]
+            tray: None,
             worker: crate::Worker { requests, replies },
             connection: crate::Connection::default(),
             saved_connection: crate::Connection::default(),
