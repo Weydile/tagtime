@@ -2,6 +2,8 @@
 
 mod entry;
 mod style;
+#[cfg(windows)]
+mod tray;
 mod view;
 mod worker;
 
@@ -65,6 +67,8 @@ struct Connection {
 
 struct Desktop {
     worker: Worker,
+    #[cfg(windows)]
+    tray: Option<tray::Tray>,
     connection: Connection,
     saved_connection: Connection,
     password: Zeroizing<String>,
@@ -95,6 +99,14 @@ impl Desktop {
             .unwrap_or_default();
         Ok(Self {
             worker: Worker::start(context.egui_ctx.clone())?,
+            #[cfg(windows)]
+            tray: match tray::Tray::new(&context.egui_ctx) {
+                Ok(tray) => Some(tray),
+                Err(error) => {
+                    eprintln!("Tagtime: {error}");
+                    None
+                }
+            },
             connection: saved_connection.clone(),
             saved_connection,
             password: Zeroizing::default(),
@@ -220,6 +232,12 @@ impl Desktop {
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.read_replies();
+        #[cfg(windows)]
+        if let Some(tray) = &mut self.tray
+            && !tray.update(ctx)
+        {
+            return;
+        }
         if self
             .home
             .as_ref()
