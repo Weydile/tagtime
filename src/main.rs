@@ -67,6 +67,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             get(|| async { Html(include_str!("../web/index.html")) }),
         )
         .route(
+            "/tagtime.png",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "image/png")],
+                    include_bytes!("../assets/tagtime.png").as_slice(),
+                )
+            }),
+        )
+        .route(
             "/app.css",
             get(|| async {
                 (

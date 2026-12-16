@@ -36,6 +36,10 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("Tagtime")
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!("../../assets/tagtime.png"))
+                    .expect("embedded Tagtime icon"),
+            )
             .with_inner_size(WINDOW_SIZE)
             .with_min_inner_size([620.0, 420.0]),
         window_builder: Some(Box::new(|viewport| {

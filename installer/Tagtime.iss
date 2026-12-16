@@ -10,6 +10,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 OutputBaseFilename=Tagtime-v{#AppVersion}-windows-x64-setup
+SetupIconFile=..\assets\tagtime.ico
 UninstallDisplayIcon={app}\Tagtime.exe
 WizardStyle=modern
 
